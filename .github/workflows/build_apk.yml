@@ -70,18 +70,25 @@ jobs:
       - name: Enforce applicationId, namespace, and minSdk 23
         shell: bash
         run: |
+          GRADLE_FILE=""
           if [ -f "android/app/build.gradle.kts" ]; then
-            sed -i 's/applicationId = "[^"]*"/applicationId = "com.dskagency.billapp"/g' android/app/build.gradle.kts
-            sed -i 's/namespace = "[^"]*"/namespace = "com.dskagency.billapp"/g' android/app/build.gradle.kts
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/g' android/app/build.gradle.kts
-            sed -i 's/minSdk = [0-9]\+/minSdk = 23/g' android/app/build.gradle.kts
+            GRADLE_FILE="android/app/build.gradle.kts"
           elif [ -f "android/app/build.gradle" ]; then
-            sed -i 's/applicationId "[^"]*"/applicationId "com.dskagency.billapp"/g' android/app/build.gradle
-            sed -i 's/namespace "[^"]*"/namespace "com.dskagency.billapp"/g' android/app/build.gradle
-            sed -i 's/minSdk flutter.minSdkVersion/minSdk 23/g' android/app/build.gradle
-            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/g' android/app/build.gradle
-            sed -i 's/minSdkVersion [0-9]\+/minSdkVersion 23/g' android/app/build.gradle
+            GRADLE_FILE="android/app/build.gradle"
           fi
+          test -n "$GRADLE_FILE"
+          echo "Patching $GRADLE_FILE..."
+          sed -i 's/applicationId\s*=\s*"[^"]*"/applicationId = "com.dskagency.billapp"/g' "$GRADLE_FILE"
+          sed -i 's/applicationId\s\+"[^"]*"/applicationId "com.dskagency.billapp"/g' "$GRADLE_FILE"
+          sed -i 's/namespace\s*=\s*"[^"]*"/namespace = "com.dskagency.billapp"/g' "$GRADLE_FILE"
+          sed -i 's/namespace\s\+"[^"]*"/namespace "com.dskagency.billapp"/g' "$GRADLE_FILE"
+          sed -i 's/minSdk\s*=\s*flutter\.minSdkVersion/minSdk = 23/g' "$GRADLE_FILE"
+          sed -i 's/minSdk\s\+flutter\.minSdkVersion/minSdk 23/g' "$GRADLE_FILE"
+          sed -i 's/minSdkVersion\s*=\s*flutter\.minSdkVersion/minSdkVersion = 23/g' "$GRADLE_FILE"
+          sed -i 's/minSdkVersion\s\+flutter\.minSdkVersion/minSdkVersion 23/g' "$GRADLE_FILE"
+          sed -i 's/minSdk\s*=\s*[0-9]\+/minSdk = 23/g' "$GRADLE_FILE"
+          sed -i 's/minSdkVersion\s\+[0-9]\+/minSdkVersion 23/g' "$GRADLE_FILE"
+          grep -nE "applicationId|namespace|minSdk" "$GRADLE_FILE"
 
       - name: Install Flutter dependencies
         run: flutter pub get
