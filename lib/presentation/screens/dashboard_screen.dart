@@ -251,21 +251,21 @@ class DashboardScreen extends StatelessWidget {
             const SizedBox(height: 8),
 
             if (recentBills.isEmpty)
-              Card(
+              const Card(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
+                  padding: EdgeInsets.symmetric(
                     horizontal: 20,
                     vertical: 34,
                   ),
                   child: Column(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.receipt_long_outlined,
                         size: 56,
                         color: AppTheme.borderPink,
                       ),
-                      const SizedBox(height: 10),
-                      const Text(
+                      SizedBox(height: 10),
+                      Text(
                         'No bills created yet',
                         style: TextStyle(
                           fontSize: 18,
@@ -273,8 +273,8 @@ class DashboardScreen extends StatelessWidget {
                           color: AppTheme.textDark,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      const Text(
+                      SizedBox(height: 6),
+                      Text(
                         'Tap "CREATE NEW CASH BILL" above to generate your first pink A4 cash bill.',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 15, color: AppTheme.textMuted),

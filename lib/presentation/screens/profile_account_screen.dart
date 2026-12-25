@@ -132,9 +132,9 @@ class _ProfileAccountScreenState extends State<ProfileAccountScreen> {
           const SizedBox(height: 16),
 
           if (!appState.isCloudConfigured) ...[
-            Card(
+            const Card(
               color: AppTheme.softPink,
-              child: const Padding(
+              child: Padding(
                 padding: EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
