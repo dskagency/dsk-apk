@@ -1,0 +1,12 @@
+{
+  "name": "DSK Agency Billing",
+  "short_name": "DSK Billing",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#FFF5F8",
+  "theme_color": "#C2185B",
+  "description": "Digital Cash Bill Application for DSK AGENCY IT & SECURITY SOLUTION",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "icons": []
+}
