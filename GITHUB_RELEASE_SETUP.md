@@ -1,9 +1,9 @@
 # GitHub Repository, APK Release & Website Download Setup
 
 Your project is fully prepared for:
-- **GitHub Repository:** `https://github.com/dskagency/dsk-agency-billing-app`
+- **GitHub Repository:** `https://github.com/dskagency/dsk-apk`
 - **APK Workflow:** [`.github/workflows/build_apk.yml`](.github/workflows/build_apk.yml)
-- **Download Page:** [`website/download/index.html`](website/download/index.html) (already wired to `dskagency/dsk-agency-billing-app`)
+- **Download Page:** [`website/download/index.html`](website/download/index.html) (already wired to `dskagency/dsk-apk`)
 - **Official Logo:** `assets/images/dsk_logo.png` & `website/download/dsk_logo.png`
 
 ## Why Manual GitHub Sign-In Is Required
@@ -32,8 +32,8 @@ git push origin v1.0.0
 ```
 
 Once the **Build Android Release APK** workflow completes in GitHub Actions:
-- **Releases Page:** `https://github.com/dskagency/dsk-agency-billing-app/releases`
-- **Direct APK Download URL:** `https://github.com/dskagency/dsk-agency-billing-app/releases/latest/download/app-release.apk`
+- **Releases Page:** `https://github.com/dskagency/dsk-apk/releases`
+- **Direct APK Download URL:** `https://github.com/dskagency/dsk-apk/releases/latest/download/app-release.apk`
 
 ## Publish the Download Page on `dskagency.github.io/dskagency/`
 
