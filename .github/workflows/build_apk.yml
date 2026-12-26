@@ -88,15 +88,28 @@ jobs:
           sed -i 's/minSdkVersion\s\+flutter\.minSdkVersion/minSdkVersion 23/g' "$GRADLE_FILE"
           sed -i 's/minSdk\s*=\s*[0-9]\+/minSdk = 23/g' "$GRADLE_FILE"
           sed -i 's/minSdkVersion\s\+[0-9]\+/minSdkVersion 23/g' "$GRADLE_FILE"
-          grep -nE "applicationId|namespace|minSdk" "$GRADLE_FILE"
+          sed -i 's/compileSdk\s*=\s*flutter\.compileSdkVersion/compileSdk = 36/g' "$GRADLE_FILE"
+          sed -i 's/compileSdk\s\+flutter\.compileSdkVersion/compileSdk 36/g' "$GRADLE_FILE"
+          sed -i 's/compileSdkVersion\s\+flutter\.compileSdkVersion/compileSdkVersion 36/g' "$GRADLE_FILE"
+          sed -i 's/compileSdk\s*=\s*[0-9]\+/compileSdk = 36/g' "$GRADLE_FILE"
+          grep -nE "applicationId|namespace|minSdk|compileSdk" "$GRADLE_FILE"
 
-          # Bump Kotlin Gradle plugin to 2.1.0 (required by mobile_scanner 6.0.11+)
+          # Bump Kotlin to 2.1.0 and AGP to 8.7.3 (required by mobile_scanner 6.0.11 / camera-core 1.5.0)
           if [ -f "android/settings.gradle.kts" ]; then
             sed -i 's/id("org\.jetbrains\.kotlin\.android") version "[^"]*"/id("org.jetbrains.kotlin.android") version "2.1.0"/g' android/settings.gradle.kts
-            grep -n "kotlin" android/settings.gradle.kts || true
+            sed -i 's/id("com\.android\.application") version "[^"]*"/id("com.android.application") version "8.7.3"/g' android/settings.gradle.kts
+            grep -nE "kotlin|application" android/settings.gradle.kts || true
           elif [ -f "android/settings.gradle" ]; then
             sed -i 's/id "org\.jetbrains\.kotlin\.android" version "[^"]*"/id "org.jetbrains.kotlin.android" version "2.1.0"/g' android/settings.gradle
-            grep -n "kotlin" android/settings.gradle || true
+            sed -i 's/id "com\.android\.application" version "[^"]*"/id "com.android.application" version "8.7.3"/g' android/settings.gradle
+            grep -nE "kotlin|application" android/settings.gradle || true
+          fi
+
+          # Bump Gradle wrapper to 8.9 for AGP 8.7.3
+          if [ -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
+            sed -i 's/gradle-[0-9.]\+-all\.zip/gradle-8.9-all.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+            sed -i 's/gradle-[0-9.]\+-bin\.zip/gradle-8.9-bin.zip/g' android/gradle/wrapper/gradle-wrapper.properties
+            grep -n "distributionUrl" android/gradle/wrapper/gradle-wrapper.properties || true
           fi
 
       - name: Install Flutter dependencies
