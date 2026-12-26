@@ -50,6 +50,7 @@ class _SavedBillsScreenState extends State<SavedBillsScreen> {
       if (!matchesFilter) return false;
       if (query.isEmpty) return true;
       return bill.customerName.toLowerCase().contains(query) ||
+          bill.customerPhone.toLowerCase().contains(query) ||
           bill.billNumber.toLowerCase().contains(query);
     }).toList();
   }

@@ -8,29 +8,37 @@ import 'package:dsk_bill_app/services/pdf_generator.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('PdfGenerator produces valid single-page A4 PDF with warranty table',
+  test('PdfGenerator produces valid A4 GST bill PDF with summary & payment',
       () async {
     final bill = Bill.fromSettings(
-      id: 'pdf-test-1',
+      id: 'pdf-gst-1',
       billNumber: 'DSK-001',
       billDate: DateTime(2026, 12, 26),
       customerName: 'Sample Customer',
-      customerAddress: 'Aladi Road, PVG Palace Opposite, Viruthachalam - 606001',
+      customerPhone: '9876543210',
+      customerAddress: 'Aladi Road, Viruthachalam - 606001',
       settings: BusinessSettings.defaults(),
+      isTaxInclusive: true,
+      isInterState: false,
+      paymentMethod: 'Cash',
+      amountReceived: 250.00,
       items: const [
         BillItem(
           id: 'i1',
-          description: 'CCTV Camera',
-          warranty: '1 Year',
-          quantity: 2,
-          rate: 1500,
+          description: 'Connector Pin',
+          warranty: '30 Days',
+          quantity: 1,
+          rate: 45.00,
+          gstPercent: 0,
         ),
         BillItem(
           id: 'i2',
-          description: 'Installation Service',
-          warranty: '30 Days',
+          description: 'Coaxial Cable Roll',
+          warranty: '1 Year',
+          hsnCode: '8544',
           quantity: 1,
-          rate: 500,
+          rate: 204.90,
+          gstPercent: 5,
         ),
       ],
     );
@@ -47,10 +55,12 @@ void main() {
       (i) => BillItem(
         id: 'item-$i',
         description:
-            'Product #${i + 1}: Long Description HD CCTV Security Camera with Night Vision, Weatherproof Metal Body and Power Supply Adapter',
+            'Product #${i + 1}: HD CCTV Camera with Night Vision, Weatherproof Metal Body and Power Supply Adapter',
         warranty: i.isEven ? '1 Year' : '30 Days',
+        hsnCode: '8525',
         quantity: (i % 3) + 1,
         rate: 750 + (i * 50),
+        gstPercent: i.isEven ? 18 : 5,
       ),
     );
 
@@ -59,8 +69,11 @@ void main() {
       billNumber: 'DSK-002',
       billDate: DateTime(2026, 12, 26),
       customerName: 'Large Order Customer',
+      customerPhone: '9876543210',
       customerAddress: 'Viruthachalam - 606001',
       settings: BusinessSettings.defaults(),
+      isTaxInclusive: false,
+      isInterState: true,
       items: manyItems,
     );
 

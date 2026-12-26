@@ -70,8 +70,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final settings = appState.settings;
     final dayBills = appState.billsForDate(_selectedDay);
     final dayTotal = appState.totalForDate(_selectedDay);
+    final dayGst = appState.gstForDate(_selectedDay);
     final monthBills = appState.billsForMonth(_selectedMonth);
     final monthTotal = appState.totalForMonth(_selectedMonth);
+    final monthGst = appState.gstForMonth(_selectedMonth);
+    final monthCgst = appState.cgstForMonth(_selectedMonth);
+    final monthSgst = appState.sgstForMonth(_selectedMonth);
+    final monthIgst = appState.igstForMonth(_selectedMonth);
     final recentBills = appState.bills.take(5).toList();
     final isToday = _selectedDay.year == DateTime.now().year &&
         _selectedDay.month == DateTime.now().month &&
@@ -315,11 +320,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             value: '${dayBills.length}',
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _MiniReportBox(
                             label: 'Total Sales',
                             value: CurrencyFormatter.formatUi(dayTotal),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'GST Collected',
+                            value: CurrencyFormatter.formatUi(dayGst),
                           ),
                         ),
                       ],
@@ -415,15 +427,33 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             value: '${monthBills.length}',
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: _MiniReportBox(
                             label: 'Monthly Sales',
                             value: CurrencyFormatter.formatUi(monthTotal),
                           ),
                         ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'GST Total',
+                            value: CurrencyFormatter.formatUi(monthGst),
+                          ),
+                        ),
                       ],
                     ),
+                    if (monthGst > 0) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'CGST: ${CurrencyFormatter.formatUi(monthCgst)}  •  SGST: ${CurrencyFormatter.formatUi(monthSgst)}  •  IGST: ${CurrencyFormatter.formatUi(monthIgst)}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textMuted,
+                        ),
+                      ),
+                    ],
                     if (monthBills.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Align(

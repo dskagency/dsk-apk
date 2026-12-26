@@ -1,23 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:dsk_bill_app/core/constants/app_defaults.dart';
 import 'package:dsk_bill_app/core/theme/app_theme.dart';
 import 'package:dsk_bill_app/core/utils/currency_formatter.dart';
+import 'package:dsk_bill_app/core/utils/gst_calculator.dart';
 import 'package:dsk_bill_app/domain/models/bill_item.dart';
 
-/// Editable product row supporting:
-/// - Barcode chip (when added via barcode scanner)
-/// - Product Description (multi-line wrapping)
-/// - Warranty (editable, e.g., `1 Year`, `30 Days`)
-/// - Quantity × Rate auto-calculation OR direct manual amount entry
+/// Editable product row with Warranty, HSN/SAC, QTY × Rate (or direct amount),
+/// configurable GST % / classification, and live tax breakdown.
 class BillItemRow extends StatefulWidget {
   final int index;
   final BillItem item;
   final bool canRemove;
+  final bool isTaxInclusive;
+  final bool isInterState;
   final ValueChanged<String> onDescriptionChanged;
   final ValueChanged<String> onWarrantyChanged;
+  final ValueChanged<String> onHsnChanged;
   final ValueChanged<String> onQuantityChanged;
   final ValueChanged<String> onRateChanged;
+  final ValueChanged<double> onGstPercentChanged;
+  final ValueChanged<String> onGstClassificationChanged;
   final ValueChanged<bool> onManualToggle;
   final ValueChanged<String> onManualAmountChanged;
   final VoidCallback onRemove;
@@ -27,10 +31,15 @@ class BillItemRow extends StatefulWidget {
     required this.index,
     required this.item,
     required this.canRemove,
+    required this.isTaxInclusive,
+    required this.isInterState,
     required this.onDescriptionChanged,
     required this.onWarrantyChanged,
+    required this.onHsnChanged,
     required this.onQuantityChanged,
     required this.onRateChanged,
+    required this.onGstPercentChanged,
+    required this.onGstClassificationChanged,
     required this.onManualToggle,
     required this.onManualAmountChanged,
     required this.onRemove,
@@ -43,6 +52,7 @@ class BillItemRow extends StatefulWidget {
 class _BillItemRowState extends State<BillItemRow> {
   late final TextEditingController _descCtrl;
   late final TextEditingController _warrantyCtrl;
+  late final TextEditingController _hsnCtrl;
   late final TextEditingController _qtyCtrl;
   late final TextEditingController _rateCtrl;
   late final TextEditingController _manualCtrl;
@@ -52,6 +62,7 @@ class _BillItemRowState extends State<BillItemRow> {
     super.initState();
     _descCtrl = TextEditingController(text: widget.item.description);
     _warrantyCtrl = TextEditingController(text: widget.item.warranty);
+    _hsnCtrl = TextEditingController(text: widget.item.hsnCode);
     _qtyCtrl = TextEditingController(
       text: widget.item.quantity == null
           ? ''
@@ -70,7 +81,6 @@ class _BillItemRowState extends State<BillItemRow> {
   @override
   void didUpdateWidget(covariant BillItemRow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Sync quantity controller when incremented by duplicate barcode scan.
     if (oldWidget.item.quantity != widget.item.quantity &&
         widget.item.quantity != null) {
       final formatted =
@@ -92,6 +102,7 @@ class _BillItemRowState extends State<BillItemRow> {
   void dispose() {
     _descCtrl.dispose();
     _warrantyCtrl.dispose();
+    _hsnCtrl.dispose();
     _qtyCtrl.dispose();
     _rateCtrl.dispose();
     _manualCtrl.dispose();
@@ -109,6 +120,11 @@ class _BillItemRowState extends State<BillItemRow> {
   Widget build(BuildContext context) {
     final decimalFilter =
         FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
+    final gst = GstCalculator.calculateItem(
+      widget.item,
+      isTaxInclusive: widget.isTaxInclusive,
+      isInterState: widget.isInterState,
+    );
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -131,7 +147,7 @@ class _BillItemRowState extends State<BillItemRow> {
                     'Sl. No. ${widget.index + 1}',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
-                      fontSize: 13.5,
+                      fontSize: 13,
                       color: AppTheme.deepPink,
                     ),
                   ),
@@ -140,30 +156,18 @@ class _BillItemRowState extends State<BillItemRow> {
                     widget.item.barcode!.trim().isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Flexible(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.brandBlack,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        widget.item.barcode!,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppTheme.brandGoldLight,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
+                    child: _CodeBadge(text: 'BC: ${widget.item.barcode!}'),
+                  ),
+                ] else if (widget.item.qrCode != null &&
+                    widget.item.qrCode!.trim().isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: _CodeBadge(text: 'QR: ${widget.item.qrCode!}'),
                   ),
                 ],
                 const Spacer(),
                 Text(
-                  CurrencyFormatter.formatUi(widget.item.amount),
+                  CurrencyFormatter.formatUi(gst.totalAmount),
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
@@ -184,7 +188,6 @@ class _BillItemRowState extends State<BillItemRow> {
               ],
             ),
             const SizedBox(height: 10),
-            // Product Description
             TextField(
               controller: _descCtrl,
               maxLines: 3,
@@ -198,20 +201,109 @@ class _BillItemRowState extends State<BillItemRow> {
               onChanged: widget.onDescriptionChanged,
             ),
             const SizedBox(height: 10),
-            // Warranty
-            TextField(
-              controller: _warrantyCtrl,
-              textCapitalization: TextCapitalization.words,
-              style: const TextStyle(fontSize: 15.5),
-              decoration: const InputDecoration(
-                labelText: 'Warranty (Optional)',
-                hintText: 'e.g., 1 Year, 2 Years, 30 Days',
-                prefixIcon: Icon(Icons.verified_user_outlined, size: 20),
-              ),
-              onChanged: widget.onWarrantyChanged,
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _warrantyCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    style: const TextStyle(fontSize: 15),
+                    decoration: const InputDecoration(
+                      labelText: 'Warranty',
+                      hintText: '1 Year',
+                    ),
+                    onChanged: widget.onWarrantyChanged,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _hsnCtrl,
+                    style: const TextStyle(fontSize: 15),
+                    decoration: const InputDecoration(
+                      labelText: 'HSN / SAC',
+                      hintText: 'Optional',
+                    ),
+                    onChanged: widget.onHsnChanged,
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
-            // Direct Amount Mode toggle
+            // GST classification + rate selector
+            Row(
+              children: [
+                Expanded(
+                  flex: 5,
+                  child: DropdownButtonFormField<String>(
+                    value: AppDefaults.gstClassifications
+                            .contains(widget.item.gstClassification)
+                        ? widget.item.gstClassification
+                        : 'Taxable',
+                    decoration: const InputDecoration(
+                      labelText: 'GST Type',
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 12,
+                      ),
+                    ),
+                    items: AppDefaults.gstClassifications
+                        .map(
+                          (c) => DropdownMenuItem<String>(
+                            value: c,
+                            child: Text(c, style: const TextStyle(fontSize: 14)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) widget.onGstClassificationChanged(v);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 4,
+                  child: DropdownButtonFormField<double>(
+                    value: AppDefaults.standardGstRates.any(
+                      (r) => (r - widget.item.gstPercent).abs() < 0.001,
+                    )
+                        ? AppDefaults.standardGstRates.firstWhere(
+                            (r) => (r - widget.item.gstPercent).abs() < 0.001,
+                          )
+                        : null,
+                    decoration: const InputDecoration(
+                      labelText: 'GST %',
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 12,
+                      ),
+                    ),
+                    hint: Text(widget.item.gstLabel),
+                    items: AppDefaults.standardGstRates
+                        .map(
+                          (r) => DropdownMenuItem<double>(
+                            value: r,
+                            child: Text(
+                              '${r.round()}%',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: widget.item.gstClassification == 'Taxable'
+                        ? (v) {
+                            if (v != null) widget.onGstPercentChanged(v);
+                          }
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            // Direct Amount toggle
             InkWell(
               borderRadius: BorderRadius.circular(10),
               onTap: () => widget.onManualToggle(!widget.item.isManualAmount),
@@ -229,9 +321,8 @@ class _BillItemRowState extends State<BillItemRow> {
                       child: Text(
                         'Enter Amount Directly (no Qty / Rate needed)',
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
-                          color: AppTheme.textDark,
                         ),
                       ),
                     ),
@@ -239,7 +330,7 @@ class _BillItemRowState extends State<BillItemRow> {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             if (widget.item.isManualAmount)
               TextField(
                 controller: _manualCtrl,
@@ -248,8 +339,10 @@ class _BillItemRowState extends State<BillItemRow> {
                 inputFormatters: [decimalFilter],
                 style:
                     const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                decoration: const InputDecoration(
-                  labelText: 'Amount (Rs.)',
+                decoration: InputDecoration(
+                  labelText: widget.isTaxInclusive
+                      ? 'Final Amount incl. GST (Rs.)'
+                      : 'Taxable Amount excl. GST (Rs.)',
                   prefixText: 'Rs. ',
                   hintText: '0.00',
                 ),
@@ -282,8 +375,10 @@ class _BillItemRowState extends State<BillItemRow> {
                           const TextInputType.numberWithOptions(decimal: true),
                       inputFormatters: [decimalFilter],
                       style: const TextStyle(fontSize: 16),
-                      decoration: const InputDecoration(
-                        labelText: 'Rate (Rs.)',
+                      decoration: InputDecoration(
+                        labelText: widget.isTaxInclusive
+                            ? 'Rate incl. GST (Rs.)'
+                            : 'Rate excl. GST (Rs.)',
                         prefixText: 'Rs. ',
                         hintText: '0.00',
                       ),
@@ -292,7 +387,54 @@ class _BillItemRowState extends State<BillItemRow> {
                   ),
                 ],
               ),
+            if (gst.totalPaise > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: AppTheme.blushBackground,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.borderPink),
+                ),
+                child: Text(
+                  widget.isInterState
+                      ? 'Taxable: Rs.${CurrencyFormatter.formatAmountOnly(gst.taxableValue)}  •  IGST (${widget.item.gstLabel}): Rs.${CurrencyFormatter.formatAmountOnly(gst.igst)}'
+                      : 'Taxable: Rs.${CurrencyFormatter.formatAmountOnly(gst.taxableValue)}  •  CGST: Rs.${CurrencyFormatter.formatAmountOnly(gst.cgst)}  •  SGST: Rs.${CurrencyFormatter.formatAmountOnly(gst.sgst)}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textMuted,
+                  ),
+                ),
+              ),
+            ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CodeBadge extends StatelessWidget {
+  final String text;
+  const _CodeBadge({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppTheme.brandBlack,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          color: AppTheme.brandGoldLight,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );

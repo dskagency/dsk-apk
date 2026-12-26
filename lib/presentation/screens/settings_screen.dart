@@ -11,6 +11,7 @@ import 'package:dsk_bill_app/presentation/state/app_state.dart';
 import 'package:dsk_bill_app/presentation/widgets/dsk_logo_widget.dart';
 import 'package:dsk_bill_app/presentation/widgets/signature_pad_dialog.dart';
 import 'package:dsk_bill_app/services/logo_loader.dart';
+import 'package:dsk_bill_app/services/owner_photo_loader.dart';
 
 /// Owner Details & Business Settings screen.
 ///
@@ -36,12 +37,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _addressCtrl;
   late final TextEditingController _phoneCtrl;
   late final TextEditingController _websiteCtrl;
+  late final TextEditingController _gstinCtrl;
   late final TextEditingController _prefixCtrl;
   late final TextEditingController _nextNoCtrl;
   late final TextEditingController _paddingCtrl;
 
   String? _defaultSigBase64;
   String? _customLogoBase64;
+  String? _ownerPhotoBase64;
+  bool _hideOwnerPhoto = false;
+  Uint8List? _defaultOwnerPhotoBytes;
   bool _isEditingOwner = false;
   bool _saving = false;
   bool _hasLogoAsset = false;
@@ -56,12 +61,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _addressCtrl = TextEditingController(text: s.businessAddress);
     _phoneCtrl = TextEditingController(text: s.phone);
     _websiteCtrl = TextEditingController(text: s.website);
+    _gstinCtrl = TextEditingController(text: s.gstin);
     _prefixCtrl = TextEditingController(text: s.billPrefix);
     _nextNoCtrl = TextEditingController(text: '${s.nextBillNumber}');
     _paddingCtrl = TextEditingController(text: '${s.billNumberPadding}');
     _defaultSigBase64 = s.defaultSignatureBase64;
     _customLogoBase64 = s.customLogoBase64;
+    _ownerPhotoBase64 = s.ownerPhotoBase64;
+    _hideOwnerPhoto = s.hideOwnerPhoto;
     _checkLogo();
+    _loadDefaultOwnerPhoto();
+  }
+
+  Future<void> _loadDefaultOwnerPhoto() async {
+    final bytes = await OwnerPhotoLoader.loadBytes();
+    if (!mounted) return;
+    setState(() => _defaultOwnerPhotoBytes = bytes);
   }
 
   Future<void> _checkLogo() async {
@@ -78,6 +93,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _addressCtrl.dispose();
     _phoneCtrl.dispose();
     _websiteCtrl.dispose();
+    _gstinCtrl.dispose();
     _prefixCtrl.dispose();
     _nextNoCtrl.dispose();
     _paddingCtrl.dispose();
@@ -110,6 +126,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final bytes = await picked.readAsBytes();
     if (!mounted) return;
     setState(() => _customLogoBase64 = base64Encode(bytes));
+  }
+
+  Future<void> _pickOwnerPhoto() async {
+    final picked = await _imagePicker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 88,
+    );
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    setState(() {
+      _ownerPhotoBase64 = base64Encode(bytes);
+      _hideOwnerPhoto = false;
+    });
   }
 
   Future<void> _captureDefaultSignature() async {
@@ -170,6 +200,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         businessAddress: _addressCtrl.text.trim(),
         phone: _phoneCtrl.text.trim(),
         website: _websiteCtrl.text.trim(),
+        gstin: _gstinCtrl.text.trim().toUpperCase(),
         billPrefix: _prefixCtrl.text.trim().toUpperCase(),
         nextBillNumber: nextNo < 1 ? 1 : nextNo,
         billNumberPadding: pad,
@@ -177,6 +208,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         clearDefaultSignature: _defaultSigBase64 == null,
         customLogoBase64: _customLogoBase64,
         clearCustomLogo: _customLogoBase64 == null,
+        ownerPhotoBase64: _ownerPhotoBase64,
+        clearOwnerPhoto: _ownerPhotoBase64 == null,
+        hideOwnerPhoto: _hideOwnerPhoto,
       );
 
       await appState.saveSettings(updated);
@@ -203,7 +237,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _addressCtrl.text = s.businessAddress;
       _phoneCtrl.text = s.phone;
       _websiteCtrl.text = s.website;
+      _gstinCtrl.text = s.gstin;
       _customLogoBase64 = s.customLogoBase64;
+      _ownerPhotoBase64 = s.ownerPhotoBase64;
+      _hideOwnerPhoto = s.hideOwnerPhoto;
       _isEditingOwner = false;
     });
   }
@@ -393,6 +430,133 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       validator: (v) =>
                           v == null || v.trim().isEmpty ? 'Required' : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _gstinCtrl,
+                      readOnly: !_isEditingOwner,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(
+                        labelText: 'Company GSTIN *',
+                        prefixIcon: Icon(Icons.verified_outlined),
+                      ),
+                      validator: (v) =>
+                          v == null || v.trim().isEmpty ? 'Required' : null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+
+            // Owner Photograph (Always separate from official DSK Shop Logo!)
+            const _Title('Owner Photograph (Separate from Shop Logo)'),
+            const SizedBox(height: 8),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 72,
+                          height: 84,
+                          decoration: BoxDecoration(
+                            color: AppTheme.softPink,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: AppTheme.brandGold,
+                              width: 1.8,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: _hideOwnerPhoto
+                              ? const Center(
+                                  child: Icon(
+                                    Icons.person_off_outlined,
+                                    color: AppTheme.textMuted,
+                                    size: 32,
+                                  ),
+                                )
+                              : ((_decode(_ownerPhotoBase64) ??
+                                          _defaultOwnerPhotoBytes) !=
+                                      null
+                                  ? Image.memory(
+                                      _decode(_ownerPhotoBase64) ??
+                                          _defaultOwnerPhotoBytes!,
+                                      fit: BoxFit.cover,
+                                    )
+                                  : const Center(
+                                      child: Icon(
+                                        Icons.person_rounded,
+                                        color: AppTheme.deepPink,
+                                        size: 38,
+                                      ),
+                                    )),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _hideOwnerPhoto
+                                    ? 'Owner Photo Hidden on PDF'
+                                    : (_ownerPhotoBase64 != null
+                                        ? 'Custom Owner Photo Saved'
+                                        : 'Owner Photo Loaded'),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 15.5,
+                                  color: AppTheme.deepPink,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Shown next to the signature on future PDFs. Does not replace your shop logo.',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: AppTheme.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: _pickOwnerPhoto,
+                          icon: const Icon(Icons.upload_rounded),
+                          label: const Text('Upload / Change Photo'),
+                        ),
+                        if (!_hideOwnerPhoto)
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                setState(() => _hideOwnerPhoto = true),
+                            icon: const Icon(
+                              Icons.hide_image_outlined,
+                              color: AppTheme.dangerRed,
+                            ),
+                            label: const Text(
+                              'Remove Photo',
+                              style: TextStyle(color: AppTheme.dangerRed),
+                            ),
+                          )
+                        else
+                          OutlinedButton.icon(
+                            onPressed: () => setState(() {
+                              _hideOwnerPhoto = false;
+                            }),
+                            icon: const Icon(Icons.restore_rounded),
+                            label: const Text('Show Default Photo'),
+                          ),
+                      ],
                     ),
                   ],
                 ),

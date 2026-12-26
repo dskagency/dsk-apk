@@ -77,7 +77,19 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
     if (_currentBill.customerName.trim().isEmpty) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Tap Edit Bill to enter the Customer Name before finalizing.'),
+          content:
+              Text('Tap Edit to enter the Customer Name before finalizing.'),
+        ),
+      );
+      return;
+    }
+    if (_currentBill.customerPhone.trim().replaceAll(RegExp(r'\D'), '').length <
+        10) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Tap Edit to enter a valid Customer Phone Number before finalizing.',
+          ),
         ),
       );
       return;

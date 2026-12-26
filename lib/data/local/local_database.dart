@@ -9,20 +9,17 @@ import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/domain/models/business_settings.dart';
 import 'package:dsk_bill_app/domain/models/product.dart';
 
-/// Offline-first local persistence layer.
-///
-/// - Uses SQLite (`sqflite`) on Android and iOS for reliable offline bills,
-///   drafts, and barcode product catalog.
-/// - Safe schema migration from v1 -> v2 preserves all existing saved bills.
-/// - Uses `SharedPreferences` JSON storage on Web so the exact same code runs
-///   in browsers/laptops without extra web worker setup.
+/// Offline-first local persistence layer with safe SQLite migrations:
+/// - v1 -> v2: added `products` table (preserved all bills)
+/// - v2 -> v3: added `qr_code`, `normalized_qr_code`, `hsn_code`,
+///   `gst_percent`, `gst_classification` columns (preserved all bills & products)
 class LocalDatabase {
   LocalDatabase._();
 
   static final LocalDatabase instance = LocalDatabase._();
 
   static const String _dbName = 'dsk_agency_billing.db';
-  static const int _dbVersion = 2;
+  static const int _dbVersion = 3;
   static const String _billsTable = 'bills';
   static const String _productsTable = 'products';
   static const String _settingsPrefsKey = 'dsk_business_settings_v1';
@@ -44,12 +41,35 @@ class LocalDatabase {
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
-          // Safe migration: never drops existing bills table or saved data.
           await _createProductsTable(db);
+        } else if (oldVersion < 3) {
+          await _addColumnIfMissing(db, _productsTable, 'qr_code', "TEXT NOT NULL DEFAULT ''");
+          await _addColumnIfMissing(db, _productsTable, 'normalized_qr_code', "TEXT NOT NULL DEFAULT ''");
+          await _addColumnIfMissing(db, _productsTable, 'hsn_code', "TEXT NOT NULL DEFAULT ''");
+          await _addColumnIfMissing(db, _productsTable, 'gst_percent', 'REAL NOT NULL DEFAULT 0');
+          await _addColumnIfMissing(db, _productsTable, 'gst_classification', "TEXT NOT NULL DEFAULT 'Taxable'");
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_products_qr ON $_productsTable (normalized_qr_code)',
+          );
         }
       },
     );
     return _db!;
+  }
+
+  Future<void> _addColumnIfMissing(
+    Database db,
+    String table,
+    String column,
+    String definition,
+  ) async {
+    try {
+      final info = await db.rawQuery('PRAGMA table_info($table)');
+      final exists = info.any((r) => r['name'] == column);
+      if (!exists) {
+        await db.execute('ALTER TABLE $table ADD COLUMN $column $definition');
+      }
+    } catch (_) {}
   }
 
   Future<void> _createBillsTable(Database db) async {
@@ -81,14 +101,22 @@ class LocalDatabase {
         id TEXT PRIMARY KEY,
         barcode TEXT NOT NULL,
         normalized_barcode TEXT NOT NULL,
+        qr_code TEXT NOT NULL DEFAULT '',
+        normalized_qr_code TEXT NOT NULL DEFAULT '',
         description TEXT NOT NULL,
         warranty TEXT NOT NULL DEFAULT '',
+        hsn_code TEXT NOT NULL DEFAULT '',
         rate REAL NOT NULL DEFAULT 0,
+        gst_percent REAL NOT NULL DEFAULT 0,
+        gst_classification TEXT NOT NULL DEFAULT 'Taxable',
         updated_at TEXT NOT NULL
       )
     ''');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_products_barcode ON $_productsTable (normalized_barcode)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_qr ON $_productsTable (normalized_qr_code)',
     );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_products_desc ON $_productsTable (description)',
@@ -210,7 +238,26 @@ class LocalDatabase {
     await db.delete(_billsTable, where: 'id = ?', whereArgs: [id]);
   }
 
-  // ==================== PRODUCTS (BARCODE CATALOG) ====================
+  // ==================== PRODUCTS (BARCODE & QR CATALOG) ====================
+
+  Product _productFromRow(Map<String, Object?> row) {
+    return Product(
+      id: (row['id'] as String?) ?? '',
+      barcode: (row['barcode'] as String?) ?? '',
+      qrCode: (row['qr_code'] as String?) ?? '',
+      description: (row['description'] as String?) ?? '',
+      warranty: (row['warranty'] as String?) ?? '',
+      hsnCode: (row['hsn_code'] as String?) ?? '',
+      rate: (row['rate'] as num?)?.toDouble() ?? 0.0,
+      gstPercent: (row['gst_percent'] as num?)?.toDouble() ?? 0.0,
+      gstClassification: (row['gst_classification'] as String?)?.isNotEmpty == true
+          ? (row['gst_classification'] as String)
+          : 'Taxable',
+      updatedAt:
+          DateTime.tryParse((row['updated_at'] as String?) ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
 
   Future<List<Product>> getAllProducts() async {
     if (kIsWeb) {
@@ -228,31 +275,20 @@ class LocalDatabase {
       _productsTable,
       orderBy: 'LOWER(description) ASC',
     );
-    return rows
-        .map(
-          (row) => Product(
-            id: (row['id'] as String?) ?? '',
-            barcode: (row['barcode'] as String?) ?? '',
-            description: (row['description'] as String?) ?? '',
-            warranty: (row['warranty'] as String?) ?? '',
-            rate: (row['rate'] as num?)?.toDouble() ?? 0.0,
-            updatedAt:
-                DateTime.tryParse((row['updated_at'] as String?) ?? '')
-                        ?.toLocal() ??
-                    DateTime.now(),
-          ),
-        )
-        .toList();
+    return rows.map(_productFromRow).toList();
   }
 
-  Future<Product?> getProductByBarcode(String barcode) async {
-    final norm = barcode.trim().toUpperCase();
+  /// Looks up a product by exact normalized barcode OR QR code identifier.
+  Future<Product?> getProductByCode(String code) async {
+    final norm = code.trim().toUpperCase();
     if (norm.isEmpty) return null;
 
     if (kIsWeb) {
       final list = await _readWebProducts();
       for (final p in list) {
-        if (p.normalizedBarcode == norm) return p;
+        if (p.normalizedBarcode == norm || p.normalizedQrCode == norm) {
+          return p;
+        }
       }
       return null;
     }
@@ -260,23 +296,16 @@ class LocalDatabase {
     final db = await _openDb();
     final rows = await db.query(
       _productsTable,
-      where: 'normalized_barcode = ?',
-      whereArgs: [norm],
+      where: 'normalized_barcode = ? OR normalized_qr_code = ?',
+      whereArgs: [norm, norm],
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    final row = rows.first;
-    return Product(
-      id: (row['id'] as String?) ?? '',
-      barcode: (row['barcode'] as String?) ?? '',
-      description: (row['description'] as String?) ?? '',
-      warranty: (row['warranty'] as String?) ?? '',
-      rate: (row['rate'] as num?)?.toDouble() ?? 0.0,
-      updatedAt: DateTime.tryParse((row['updated_at'] as String?) ?? '')
-              ?.toLocal() ??
-          DateTime.now(),
-    );
+    return _productFromRow(rows.first);
   }
+
+  Future<Product?> getProductByBarcode(String barcode) =>
+      getProductByCode(barcode);
 
   Future<void> upsertProduct(Product product) async {
     if (kIsWeb) {
@@ -298,9 +327,14 @@ class LocalDatabase {
         'id': product.id,
         'barcode': product.barcode.trim(),
         'normalized_barcode': product.normalizedBarcode,
+        'qr_code': product.qrCode.trim(),
+        'normalized_qr_code': product.normalizedQrCode,
         'description': product.description.trim(),
         'warranty': product.warranty.trim(),
+        'hsn_code': product.hsnCode.trim(),
         'rate': product.rate,
+        'gst_percent': product.gstPercent,
+        'gst_classification': product.gstClassification,
         'updated_at': product.updatedAt.toUtc().toIso8601String(),
       },
       conflictAlgorithm: ConflictAlgorithm.replace,

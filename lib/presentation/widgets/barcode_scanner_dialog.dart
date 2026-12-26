@@ -4,26 +4,35 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'package:dsk_bill_app/core/theme/app_theme.dart';
 
-/// Cross-platform barcode scanner dialog.
+enum ScanMode {
+  barcode,
+  qr,
+}
+
+/// Cross-platform camera & external USB/Bluetooth scanner dialog.
 ///
-/// - On Android / iOS: uses the device camera via `mobile_scanner` with torch toggle.
-/// - On Desktop / Web / devices without camera: lets the user scan using a
-///   USB / Bluetooth barcode scanner (keyboard wedge input) or type manually.
+/// Supports separate **Barcode** and **QR Code** scanning modes cleanly.
 class BarcodeScannerDialog extends StatefulWidget {
-  final String title;
+  final ScanMode mode;
+  final String? titleOverride;
 
   const BarcodeScannerDialog({
     super.key,
-    this.title = 'Scan Product Barcode',
+    this.mode = ScanMode.barcode,
+    this.titleOverride,
   });
 
   static Future<String?> show(
     BuildContext context, {
-    String title = 'Scan Product Barcode',
+    ScanMode mode = ScanMode.barcode,
+    String? title,
   }) {
     return showDialog<String>(
       context: context,
-      builder: (_) => BarcodeScannerDialog(title: title),
+      builder: (_) => BarcodeScannerDialog(
+        mode: mode,
+        titleOverride: title,
+      ),
     );
   }
 
@@ -43,6 +52,8 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
       (defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
 
+  bool get _isQr => widget.mode == ScanMode.qr;
+
   @override
   void initState() {
     super.initState();
@@ -50,9 +61,21 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
       _scannerCtrl = MobileScannerController(
         detectionSpeed: DetectionSpeed.noDuplicates,
         facing: CameraFacing.back,
+        formats: _isQr
+            ? const [BarcodeFormat.qrCode]
+            : const [
+                BarcodeFormat.ean13,
+                BarcodeFormat.ean8,
+                BarcodeFormat.upcA,
+                BarcodeFormat.upcE,
+                BarcodeFormat.code128,
+                BarcodeFormat.code39,
+                BarcodeFormat.code93,
+                BarcodeFormat.codabar,
+                BarcodeFormat.itf,
+              ],
       );
     } else {
-      // Auto-focus keyboard input so USB/Bluetooth barcode scanners work immediately.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _manualFocus.requestFocus();
       });
@@ -76,6 +99,9 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final title = widget.titleOverride ??
+        (_isQr ? 'Scan Product QR Code' : 'Scan Product Barcode');
+
     return Dialog(
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -89,15 +115,17 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
             children: [
               Row(
                 children: [
-                  const Icon(
-                    Icons.qr_code_scanner_rounded,
+                  Icon(
+                    _isQr
+                        ? Icons.qr_code_2_rounded
+                        : Icons.qr_code_scanner_rounded,
                     color: AppTheme.primaryPink,
                     size: 28,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      widget.title,
+                      title,
                       style: const TextStyle(
                         fontSize: 19,
                         fontWeight: FontWeight.w800,
@@ -154,7 +182,7 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
                               padding: const EdgeInsets.all(16),
                               child: Center(
                                 child: Text(
-                                  'Camera unavailable (${error.errorCode.name}).\nUse USB / Bluetooth scanner or type the barcode below.',
+                                  'Camera unavailable (${error.errorCode.name}).\nUse external scanner or paste the code below.',
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(color: Colors.white),
                                 ),
@@ -164,8 +192,8 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
                         ),
                         Center(
                           child: Container(
-                            width: 210,
-                            height: 110,
+                            width: _isQr ? 170 : 220,
+                            height: _isQr ? 170 : 105,
                             decoration: BoxDecoration(
                               border: Border.all(
                                 color: AppTheme.brandGold,
@@ -187,14 +215,16 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
                     color: AppTheme.softPink,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(Icons.usb_rounded, color: AppTheme.deepPink),
-                      SizedBox(width: 10),
+                      const Icon(Icons.usb_rounded, color: AppTheme.deepPink),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          'Ready for USB / Bluetooth barcode scanner input, or type the barcode manually below.',
-                          style: TextStyle(fontSize: 14),
+                          _isQr
+                              ? 'Scan QR using an external scanner or paste decoded QR text below.'
+                              : 'Ready for USB / Bluetooth barcode scanner input, or type barcode below.',
+                          style: const TextStyle(fontSize: 14),
                         ),
                       ),
                     ],
@@ -206,10 +236,16 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
                 controller: _manualCtrl,
                 focusNode: _manualFocus,
                 textInputAction: TextInputAction.search,
-                decoration: const InputDecoration(
-                  labelText: 'USB / Bluetooth Scanner or Manual Barcode',
-                  hintText: 'Scan or type barcode and press Enter',
-                  prefixIcon: Icon(Icons.barcode_reader),
+                decoration: InputDecoration(
+                  labelText: _isQr
+                      ? 'QR Text / Product Identifier'
+                      : 'USB / Bluetooth Scanner or Barcode',
+                  hintText: _isQr
+                      ? 'Paste QR content or identifier'
+                      : 'Scan or type barcode and press Enter',
+                  prefixIcon: Icon(
+                    _isQr ? Icons.qr_code_2_rounded : Icons.barcode_reader,
+                  ),
                 ),
                 onSubmitted: _returnCode,
               ),
@@ -217,7 +253,7 @@ class _BarcodeScannerDialogState extends State<BarcodeScannerDialog> {
               ElevatedButton.icon(
                 onPressed: () => _returnCode(_manualCtrl.text),
                 icon: const Icon(Icons.search_rounded),
-                label: const Text('Use Barcode'),
+                label: Text(_isQr ? 'Decode QR' : 'Use Barcode'),
               ),
             ],
           ),

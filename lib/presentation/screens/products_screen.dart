@@ -7,9 +7,10 @@ import 'package:dsk_bill_app/domain/models/product.dart';
 import 'package:dsk_bill_app/presentation/state/app_state.dart';
 import 'package:dsk_bill_app/presentation/widgets/barcode_scanner_dialog.dart';
 import 'package:dsk_bill_app/presentation/widgets/product_form_dialog.dart';
+import 'package:dsk_bill_app/services/qr_product_parser.dart';
 
-/// Local inventory product database screen for barcode registration, search,
-/// editing, and deletion.
+/// Local inventory product database screen for Barcode, QR ID, HSN/SAC,
+/// Warranty, Rate, and configurable GST % management.
 class ProductsScreen extends StatefulWidget {
   const ProductsScreen({super.key});
 
@@ -26,10 +27,24 @@ class _ProductsScreenState extends State<ProductsScreen> {
     super.dispose();
   }
 
-  Future<void> _addProduct({String? initialBarcode}) async {
+  Future<void> _addProduct({
+    String? initialBarcode,
+    String? initialQrCode,
+    String? initialDescription,
+    String? initialWarranty,
+    String? initialHsn,
+    double? initialRate,
+    double? initialGst,
+  }) async {
     final created = await ProductFormDialog.show(
       context,
       initialBarcode: initialBarcode,
+      initialQrCode: initialQrCode,
+      initialDescription: initialDescription,
+      initialWarranty: initialWarranty,
+      initialHsn: initialHsn,
+      initialRate: initialRate,
+      initialGstPercent: initialGst,
       title: 'Add New Product',
     );
     if (created == null || !mounted) return;
@@ -87,17 +102,43 @@ class _ProductsScreenState extends State<ProductsScreen> {
     );
   }
 
-  Future<void> _scanToFindOrAdd() async {
-    final code = await BarcodeScannerDialog.show(context);
-    if (code == null || code.trim().isEmpty || !mounted) return;
-    final found = await context.read<AppState>().findProductByBarcode(code);
+  Future<void> _scanCode(ScanMode mode) async {
+    final raw = await BarcodeScannerDialog.show(context, mode: mode);
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    final appState = context.read<AppState>();
+
+    if (mode == ScanMode.qr) {
+      final parsed = QrProductParser.parse(raw);
+      if (parsed.identifier != null) {
+        final found = await appState.findProductByBarcode(parsed.identifier!);
+        if (!mounted) return;
+        if (found != null) {
+          _searchCtrl.text = parsed.identifier!;
+          setState(() {});
+          await _editProduct(found);
+          return;
+        }
+      }
+      if (!mounted) return;
+      await _addProduct(
+        initialQrCode: parsed.identifier,
+        initialDescription: parsed.description,
+        initialWarranty: parsed.warranty,
+        initialHsn: parsed.hsnCode,
+        initialRate: parsed.rate,
+        initialGst: parsed.gstPercent,
+      );
+      return;
+    }
+
+    final found = await appState.findProductByBarcode(raw);
     if (!mounted) return;
     if (found != null) {
       _searchCtrl.text = found.barcode;
       setState(() {});
       await _editProduct(found);
     } else {
-      await _addProduct(initialBarcode: code);
+      await _addProduct(initialBarcode: raw);
     }
   }
 
@@ -109,17 +150,24 @@ class _ProductsScreenState extends State<ProductsScreen> {
       if (query.isEmpty) return true;
       return p.description.toLowerCase().contains(query) ||
           p.barcode.toLowerCase().contains(query) ||
+          p.qrCode.toLowerCase().contains(query) ||
+          p.hsnCode.toLowerCase().contains(query) ||
           p.warranty.toLowerCase().contains(query);
     }).toList();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Products & Barcodes'),
+        title: const Text('Products & GST'),
         actions: [
           IconButton(
-            tooltip: 'Scan barcode',
-            onPressed: _scanToFindOrAdd,
+            tooltip: 'Scan Barcode',
+            onPressed: () => _scanCode(ScanMode.barcode),
             icon: const Icon(Icons.qr_code_scanner_rounded),
+          ),
+          IconButton(
+            tooltip: 'Scan QR Code',
+            onPressed: () => _scanCode(ScanMode.qr),
+            icon: const Icon(Icons.qr_code_2_rounded),
           ),
         ],
       ),
@@ -132,49 +180,22 @@ class _ProductsScreenState extends State<ProductsScreen> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchCtrl,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      hintText: 'Search product, barcode, or warranty...',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              icon: const Icon(Icons.clear_rounded),
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                            )
-                          : null,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                SizedBox(
-                  height: 54,
-                  width: 54,
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.brandBlack,
-                      foregroundColor: AppTheme.brandGoldLight,
-                      padding: EdgeInsets.zero,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: const BorderSide(
-                          color: AppTheme.brandGold,
-                          width: 1.5,
-                        ),
-                      ),
-                    ),
-                    onPressed: _scanToFindOrAdd,
-                    child: const Icon(Icons.qr_code_scanner_rounded, size: 26),
-                  ),
-                ),
-              ],
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'Search product, barcode, QR, HSN, warranty...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {});
+                        },
+                      )
+                    : null,
+              ),
             ),
           ),
           Expanded(
@@ -203,7 +224,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            'Add products with barcode, warranty, and rate for instant auto-fill while billing.',
+                            'Register products once with barcode/QR, warranty, HSN, rate & GST % for instant auto-fill on every bill.',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: AppTheme.textMuted),
                           ),
@@ -216,6 +237,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     itemCount: filtered.length,
                     itemBuilder: (context, idx) {
                       final product = filtered[idx];
+                      final gstText = product.gstClassification != 'Taxable'
+                          ? product.gstClassification
+                          : 'GST ${product.gstPercent.toStringAsFixed(product.gstPercent == product.gstPercent.roundToDouble() ? 0 : 2)}%';
                       return Card(
                         margin: const EdgeInsets.only(bottom: 10),
                         child: ListTile(
@@ -223,10 +247,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             horizontal: 14,
                             vertical: 8,
                           ),
-                          leading: CircleAvatar(
+                          leading: const CircleAvatar(
                             backgroundColor: AppTheme.softPink,
-                            child: const Icon(
-                              Icons.qr_code_2_rounded,
+                            child: Icon(
+                              Icons.inventory_2_rounded,
                               color: AppTheme.deepPink,
                             ),
                           ),
@@ -238,39 +262,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             ),
                           ),
                           subtitle: Padding(
-                            padding: const EdgeInsets.only(top: 4),
+                            padding: const EdgeInsets.only(top: 5),
                             child: Wrap(
-                              spacing: 8,
+                              spacing: 6,
                               runSpacing: 4,
                               children: [
-                                if (product.barcode.isNotEmpty)
-                                  Text(
-                                    'Barcode: ${product.barcode}',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppTheme.textMuted,
-                                    ),
-                                  ),
+                                _Tag(label: gstText, isAccent: true),
+                                if (product.hsnCode.isNotEmpty)
+                                  _Tag(label: 'HSN: ${product.hsnCode}'),
                                 if (product.warranty.isNotEmpty)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: AppTheme.softPink,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      'Warranty: ${product.warranty}',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.deepPink,
-                                      ),
-                                    ),
-                                  ),
+                                  _Tag(label: 'Warranty: ${product.warranty}'),
+                                if (product.barcode.isNotEmpty)
+                                  _Tag(label: 'BC: ${product.barcode}'),
+                                if (product.qrCode.isNotEmpty)
+                                  _Tag(label: 'QR: ${product.qrCode}'),
                               ],
                             ),
                           ),
@@ -301,7 +306,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                     value: 'delete',
                                     child: Text(
                                       'Delete',
-                                      style: TextStyle(color: AppTheme.dangerRed),
+                                      style: TextStyle(
+                                        color: AppTheme.dangerRed,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -315,6 +322,32 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _Tag extends StatelessWidget {
+  final String label;
+  final bool isAccent;
+
+  const _Tag({required this.label, this.isAccent = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: isAccent ? AppTheme.primaryPink : AppTheme.softPink,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: isAccent ? Colors.white : AppTheme.deepPink,
+        ),
       ),
     );
   }

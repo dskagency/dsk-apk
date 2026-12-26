@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'package:dsk_bill_app/core/constants/app_defaults.dart';
@@ -14,14 +15,15 @@ import 'package:dsk_bill_app/presentation/widgets/barcode_scanner_dialog.dart';
 import 'package:dsk_bill_app/presentation/widgets/bill_item_row.dart';
 import 'package:dsk_bill_app/presentation/widgets/product_form_dialog.dart';
 import 'package:dsk_bill_app/presentation/widgets/signature_pad_dialog.dart';
+import 'package:dsk_bill_app/services/qr_product_parser.dart';
 
-/// Complete Cash Bill Creation & Editing screen supporting:
-/// - Camera + USB/Bluetooth barcode scanning with automatic product lookup
-/// - Manual product entry (Product Description, Warranty, QTY, Rate, Amount)
-/// - Live tabular bill verification before PDF preview
-/// - Auto Date & Day (preserved on editing old bills)
+/// Complete GST Cash Bill Editor with:
+/// - Mandatory Customer Name & Phone Number (optional Address)
+/// - Separate Barcode Scanner & QR Code Scanner + external USB/BT input
+/// - Configurable GST % per product, Tax Inclusive/Exclusive, Intra/Inter-State
+/// - Live 7-column Product Table & GST SUMMARY table
+/// - Payment details (Cash/UPI/Card/Other, Round-off, Amount Received, Change/Balance)
 /// - Owner signature defaulting to Suresh Kumar.D
-/// - Draft -> Preview -> Edit -> Save Final Bill -> Print workflow
 class CreateBillScreen extends StatefulWidget {
   final Bill? existingBill;
   final bool treatAsNew;
@@ -45,8 +47,11 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
   late final BillEditorController _editor;
   late final TextEditingController _billNoCtrl;
   late final TextEditingController _custNameCtrl;
+  late final TextEditingController _custPhoneCtrl;
   late final TextEditingController _custAddrCtrl;
   late final TextEditingController _barcodeInputCtrl;
+  late final TextEditingController _receivedCtrl;
+  late final TextEditingController _roundOffCtrl;
   bool _saving = false;
   bool _incrementDuplicate = true;
 
@@ -67,18 +72,40 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
 
     _billNoCtrl = TextEditingController(text: _editor.billNumber);
     _custNameCtrl = TextEditingController(text: _editor.customerName);
+    _custPhoneCtrl = TextEditingController(text: _editor.customerPhone);
     _custAddrCtrl = TextEditingController(text: _editor.customerAddress);
     _barcodeInputCtrl = TextEditingController();
+    _receivedCtrl = TextEditingController(
+      text: _editor.amountReceived == null
+          ? ''
+          : _editor.amountReceived!.toStringAsFixed(2),
+    );
+    _roundOffCtrl = TextEditingController(
+      text: _editor.roundOff == 0.0 ? '' : _editor.roundOff.toStringAsFixed(2),
+    );
   }
 
   @override
   void dispose() {
     _billNoCtrl.dispose();
     _custNameCtrl.dispose();
+    _custPhoneCtrl.dispose();
     _custAddrCtrl.dispose();
     _barcodeInputCtrl.dispose();
+    _receivedCtrl.dispose();
+    _roundOffCtrl.dispose();
     _editor.dispose();
     super.dispose();
+  }
+
+  String? _validatePhone(String? raw) {
+    final val = (raw ?? '').trim();
+    if (val.isEmpty) return 'Please enter customer phone number';
+    final digits = val.replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 10 || digits.length > 15) {
+      return 'Enter a valid 10-digit mobile / phone number';
+    }
+    return null;
   }
 
   Future<void> _pickDate() async {
@@ -89,31 +116,35 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
       lastDate: DateTime(2040),
     );
     if (picked != null) {
-      final preservedTime = DateTime(
-        picked.year,
-        picked.month,
-        picked.day,
-        _editor.billDate.hour,
-        _editor.billDate.minute,
+      _editor.setBillDate(
+        DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          _editor.billDate.hour,
+          _editor.billDate.minute,
+        ),
       );
-      _editor.setBillDate(preservedTime);
     }
   }
 
-  Future<void> _openCameraBarcodeScanner() async {
-    final code = await BarcodeScannerDialog.show(context);
-    if (code == null || code.trim().isEmpty || !mounted) return;
-    await _handleBarcodeScanned(code.trim());
+  Future<void> _openScanner(ScanMode mode) async {
+    final raw = await BarcodeScannerDialog.show(context, mode: mode);
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    if (mode == ScanMode.qr) {
+      await _handleQrScanned(raw.trim());
+    } else {
+      await _handleBarcodeScanned(raw.trim());
+    }
   }
 
-  /// Handles any barcode coming from camera, USB scanner, or Bluetooth scanner.
   Future<void> _handleBarcodeScanned(String rawCode) async {
     final code = rawCode.trim();
     if (code.isEmpty) return;
 
     final appState = context.read<AppState>();
     final messenger = ScaffoldMessenger.of(context);
-    final found = await appState.findProductByBarcode(code);
+    final found = await appState.findProductByCode(code);
     if (!mounted) return;
 
     if (found != null) {
@@ -127,21 +158,20 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
           content: Text(
             incremented
                 ? 'Increased QTY for "${found.description}"'
-                : 'Added "${found.description}" (Rs. ${CurrencyFormatter.formatAmountOnly(found.rate)})',
+                : 'Added "${found.description}" (Rs.${CurrencyFormatter.formatAmountOnly(found.rate)})',
           ),
         ),
       );
       return;
     }
 
-    // New barcode — offer immediate registration & auto-add to bill.
     final register = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('New Barcode Detected'),
+        title: const Text('Barcode Not Registered'),
         content: Text(
-          'Barcode "$code" is not saved in your product list yet.\n\n'
-          'Would you like to register this product now so future scans auto-fill it?',
+          'Barcode "$code" is not in your product database yet.\n\n'
+          'Register it once now so every future scan auto-fills all product details, warranty, rate & GST %?',
         ),
         actions: [
           TextButton(
@@ -170,10 +200,119 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     _editor.addProduct(created, incrementIfDuplicate: _incrementDuplicate);
     _barcodeInputCtrl.clear();
     messenger.showSnackBar(
-      SnackBar(
-        content: Text('Registered & added "${created.description}"'),
+      SnackBar(content: Text('Registered & added "${created.description}"')),
+    );
+  }
+
+  Future<void> _handleQrScanned(String raw) async {
+    final appState = context.read<AppState>();
+    final messenger = ScaffoldMessenger.of(context);
+    final parsed = QrProductParser.parse(raw);
+
+    // 1. Check local database first if QR contains any identifier.
+    if (parsed.identifier != null && parsed.identifier!.isNotEmpty) {
+      final found = await appState.findProductByCode(parsed.identifier!);
+      if (!mounted) return;
+      if (found != null) {
+        final incremented = _editor.addProduct(
+          found,
+          incrementIfDuplicate: _incrementDuplicate,
+        );
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              incremented
+                  ? 'QR matched: increased QTY for "${found.description}"'
+                  : 'QR matched & added "${found.description}"',
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    // 2. If QR itself carried structured product data, pre-fill ProductFormDialog
+    //    so owner verifies & saves permanently without fake details.
+    if (parsed.hasStructuredProductData) {
+      final created = await ProductFormDialog.show(
+        context,
+        initialQrCode: parsed.identifier,
+        initialDescription: parsed.description,
+        initialWarranty: parsed.warranty,
+        initialHsn: parsed.hsnCode,
+        initialRate: parsed.rate,
+        initialGstPercent: parsed.gstPercent,
+        title: 'Save QR Product (${parsed.formatLabel})',
+      );
+      if (created == null || !mounted) return;
+      await appState.saveProduct(created);
+      if (!mounted) return;
+      _editor.addProduct(created, incrementIfDuplicate: _incrementDuplicate);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Saved QR product "${created.description}"')),
+      );
+      return;
+    }
+
+    // 3. Unrelated or unknown QR content — show decoded text cleanly and do NOT
+    //    stuff random text into the Barcode field with empty fields!
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('QR Decoded (${parsed.formatLabel})'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'No saved product matched this QR code, and it does not include structured product details:',
+              style: TextStyle(fontSize: 14, color: AppTheme.textMuted),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.blushBackground,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.borderPink),
+              ),
+              child: SelectableText(
+                parsed.rawValue,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('close'),
+            child: const Text('Close'),
+          ),
+          if (parsed.identifier != null)
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: const Size(140, 44)),
+              onPressed: () => Navigator.of(ctx).pop('register'),
+              child: const Text('Link to Product'),
+            ),
+        ],
       ),
     );
+
+    if (action == 'register' && parsed.identifier != null && mounted) {
+      final created = await ProductFormDialog.show(
+        context,
+        initialQrCode: parsed.identifier,
+        title: 'Register Product for QR ID',
+      );
+      if (created == null || !mounted) return;
+      await appState.saveProduct(created);
+      if (!mounted) return;
+      _editor.addProduct(created, incrementIfDuplicate: _incrementDuplicate);
+      messenger.showSnackBar(
+        SnackBar(content: Text('Linked & added "${created.description}"')),
+      );
+    }
   }
 
   Future<void> _captureSignature() async {
@@ -189,11 +328,15 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     }
   }
 
-  Future<void> _previewWithoutFinalizing() async {
+  void _syncControllersToEditor() {
     _editor.setBillNumber(_billNoCtrl.text);
     _editor.setCustomerName(_custNameCtrl.text);
+    _editor.setCustomerPhone(_custPhoneCtrl.text);
     _editor.setCustomerAddress(_custAddrCtrl.text);
+  }
 
+  Future<void> _previewAsDraft() async {
+    _syncControllersToEditor();
     final hasAnyItem = _editor.items.any((e) => e.hasContent);
     if (!hasAnyItem) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -203,8 +346,6 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
       );
       return;
     }
-
-    // Auto-save as draft first so nothing is lost before printing.
     await _save(isDraft: true, openPreview: true);
   }
 
@@ -212,9 +353,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     required bool isDraft,
     required bool openPreview,
   }) async {
-    _editor.setBillNumber(_billNoCtrl.text);
-    _editor.setCustomerName(_custNameCtrl.text);
-    _editor.setCustomerAddress(_custAddrCtrl.text);
+    _syncControllersToEditor();
 
     if (!isDraft) {
       if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -241,8 +380,6 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
         bill,
         isNewBill: _editor.isNewBill,
       );
-
-      // Update local editor state if user returned from preview after saving draft
       _editor.isNewBill = false;
 
       if (!mounted) return;
@@ -251,7 +388,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
           content: Text(
             isDraft
                 ? 'Draft saved (${saved.billNumber}). Verify PDF before printing.'
-                : 'Cash bill ${saved.billNumber} saved!',
+                : 'Bill ${saved.billNumber} saved!',
           ),
         ),
       );
@@ -295,6 +432,8 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     final displayOwner = widget.existingBill?.ownerName ?? settings.ownerName;
     final displayDesignation =
         widget.existingBill?.designation ?? settings.designation;
+    final moneyFilter =
+        FilteringTextInputFormatter.allow(RegExp(r'^-?\d*\.?\d{0,2}'));
 
     return Scaffold(
       appBar: AppBar(
@@ -314,20 +453,22 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
         builder: (context, _) {
           final sigBytes = _editor.signatureBytes;
           final filledItems = _editor.items.where((e) => e.hasContent).toList();
+          final summary = _editor.gstSummary;
+
           return Form(
             key: _formKey,
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                // Section 1: Bill Number, Date & Day
+                // 1. Bill Info & GST Mode
                 const _SectionHeader(
                   icon: Icons.tag_rounded,
-                  title: '1. Bill Information',
+                  title: '1. Bill Information & GST Mode',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       children: [
                         LayoutBuilder(
@@ -336,20 +477,18 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                             final billNoField = TextFormField(
                               controller: _billNoCtrl,
                               style: const TextStyle(
-                                fontSize: 18,
+                                fontSize: 17,
                                 fontWeight: FontWeight.w800,
                                 color: AppTheme.deepPink,
                               ),
                               decoration: const InputDecoration(
                                 labelText: 'Bill Number',
-                                hintText: 'DSK-001',
                               ),
                               validator: (val) =>
                                   (val == null || val.trim().isEmpty)
                                       ? 'Enter bill number'
                                       : null,
                             );
-
                             final dateField = InkWell(
                               borderRadius: BorderRadius.circular(12),
                               onTap: _pickDate,
@@ -364,19 +503,17 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                 child: Text(
                                   '${DateFormatter.formatBillDate(_editor.billDate)} (${DateFormatter.formatDayName(_editor.billDate)})',
                                   style: const TextStyle(
-                                    fontSize: 16.5,
+                                    fontSize: 15.5,
                                     fontWeight: FontWeight.w700,
-                                    color: AppTheme.textDark,
                                   ),
                                 ),
                               ),
                             );
-
                             if (wide) {
                               return Row(
                                 children: [
                                   Expanded(flex: 4, child: billNoField),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: 10),
                                   Expanded(flex: 6, child: dateField),
                                 ],
                               );
@@ -384,53 +521,134 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                             return Column(
                               children: [
                                 billNoField,
-                                const SizedBox(height: 12),
+                                const SizedBox(height: 10),
                                 dateField,
                               ],
                             );
                           },
                         ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: Text(
+                                'Tax Inclusive (incl. GST)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: _editor.isTaxInclusive
+                                      ? Colors.white
+                                      : AppTheme.deepPink,
+                                ),
+                              ),
+                              selected: _editor.isTaxInclusive,
+                              selectedColor: AppTheme.primaryPink,
+                              onSelected: (_) => _editor.setTaxInclusive(true),
+                            ),
+                            ChoiceChip(
+                              label: Text(
+                                'Tax Exclusive (+ GST)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: !_editor.isTaxInclusive
+                                      ? Colors.white
+                                      : AppTheme.deepPink,
+                                ),
+                              ),
+                              selected: !_editor.isTaxInclusive,
+                              selectedColor: AppTheme.primaryPink,
+                              onSelected: (_) => _editor.setTaxInclusive(false),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: Text(
+                                'Intra-State (CGST + SGST)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: !_editor.isInterState
+                                      ? Colors.white
+                                      : AppTheme.deepPink,
+                                ),
+                              ),
+                              selected: !_editor.isInterState,
+                              selectedColor: AppTheme.deepPink,
+                              onSelected: (_) => _editor.setInterState(false),
+                            ),
+                            ChoiceChip(
+                              label: Text(
+                                'Inter-State (IGST)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: _editor.isInterState
+                                      ? Colors.white
+                                      : AppTheme.deepPink,
+                                ),
+                              ),
+                              selected: _editor.isInterState,
+                              selectedColor: AppTheme.deepPink,
+                              onSelected: (_) => _editor.setInterState(true),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
 
-                // Section 2: Customer Details
+                // 2. Customer Details (Name & Phone MANDATORY, Address Optional)
                 const _SectionHeader(
                   icon: Icons.person_outline_rounded,
                   title: '2. Customer Details',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       children: [
                         TextFormField(
                           controller: _custNameCtrl,
                           textCapitalization: TextCapitalization.words,
-                          style: const TextStyle(fontSize: 17),
+                          style: const TextStyle(fontSize: 16.5),
                           decoration: const InputDecoration(
-                            labelText: 'Customer / Company Name *',
-                            hintText: 'Enter customer name',
+                            labelText: 'Customer Name *',
+                            hintText: 'Required',
                             prefixIcon: Icon(Icons.person_rounded),
                           ),
                           validator: (val) =>
                               (val == null || val.trim().isEmpty)
-                                  ? 'Please enter customer name'
+                                  ? 'Customer name is required'
                                   : null,
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
+                        TextFormField(
+                          controller: _custPhoneCtrl,
+                          keyboardType: TextInputType.phone,
+                          style: const TextStyle(fontSize: 16.5),
+                          decoration: const InputDecoration(
+                            labelText: 'Customer Phone Number *',
+                            hintText: '10-digit mobile number (required)',
+                            prefixIcon: Icon(Icons.phone_rounded),
+                          ),
+                          validator: _validatePhone,
+                        ),
+                        const SizedBox(height: 10),
                         TextFormField(
                           controller: _custAddrCtrl,
-                          maxLines: 3,
-                          minLines: 2,
+                          maxLines: 2,
+                          minLines: 1,
                           textCapitalization: TextCapitalization.sentences,
-                          style: const TextStyle(fontSize: 16),
+                          style: const TextStyle(fontSize: 15.5),
                           decoration: const InputDecoration(
                             labelText: 'Customer Address (Optional)',
-                            hintText: 'Street, village / city, district',
                             prefixIcon: Icon(Icons.location_on_outlined),
                           ),
                         ),
@@ -438,37 +656,53 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
 
-                // Section 3: Barcode Scanner & Product Entry
+                // 3. Barcode & QR Scanner Bar
                 const _SectionHeader(
                   icon: Icons.qr_code_scanner_rounded,
-                  title: '3. Scan Barcode or Add Products',
+                  title: '3. Scan Barcode / QR or Add Products',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Card(
                   color: AppTheme.blushBackground,
                   child: Padding(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        ElevatedButton.icon(
-                          onPressed: _openCameraBarcodeScanner,
-                          icon: const Icon(
-                            Icons.qr_code_scanner_rounded,
-                            size: 26,
-                          ),
-                          label: const Text('SCAN PRODUCT BARCODE'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.brandBlack,
-                            foregroundColor: AppTheme.brandGoldLight,
-                            side: const BorderSide(
-                              color: AppTheme.brandGold,
-                              width: 1.6,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _openScanner(ScanMode.barcode),
+                                icon: const Icon(Icons.qr_code_scanner_rounded),
+                                label: const Text('Scan Barcode'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppTheme.brandBlack,
+                                  foregroundColor: AppTheme.brandGoldLight,
+                                  side: const BorderSide(
+                                    color: AppTheme.brandGold,
+                                    width: 1.5,
+                                  ),
+                                  minimumSize: const Size.fromHeight(50),
+                                ),
+                              ),
                             ),
-                            minimumSize: const Size.fromHeight(54),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: () => _openScanner(ScanMode.qr),
+                                icon: const Icon(Icons.qr_code_2_rounded),
+                                label: const Text('Scan QR Code'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppTheme.primaryPink,
+                                  foregroundColor: Colors.white,
+                                  minimumSize: const Size.fromHeight(50),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 10),
                         Row(
@@ -479,7 +713,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                 textInputAction: TextInputAction.search,
                                 decoration: const InputDecoration(
                                   labelText: 'USB / Bluetooth Scanner Input',
-                                  hintText: 'Scan barcode & press Enter',
+                                  hintText: 'Scan code & press Enter',
                                   prefixIcon: Icon(Icons.barcode_reader),
                                 ),
                                 onSubmitted: _handleBarcodeScanned,
@@ -490,7 +724,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                               height: 54,
                               child: FilledButton(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.primaryPink,
+                                  backgroundColor: AppTheme.deepPink,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),
                                   ),
@@ -503,7 +737,6 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 6),
                         InkWell(
                           onTap: () => setState(
                             () => _incrementDuplicate = !_incrementDuplicate,
@@ -519,8 +752,8 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                               ),
                               const Expanded(
                                 child: Text(
-                                  'Increase QTY if same barcode is scanned again',
-                                  style: TextStyle(fontSize: 13.5),
+                                  'Increase QTY if same barcode/QR is scanned again',
+                                  style: TextStyle(fontSize: 13),
                                 ),
                               ),
                             ],
@@ -530,9 +763,9 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
 
-                // Product Item Rows (Manual + Scanned together!)
+                // Product rows
                 ...List.generate(_editor.items.length, (idx) {
                   final item = _editor.items[idx];
                   return BillItemRow(
@@ -540,13 +773,20 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     index: idx,
                     item: item,
                     canRemove: _editor.items.length > 1,
+                    isTaxInclusive: _editor.isTaxInclusive,
+                    isInterState: _editor.isInterState,
                     onDescriptionChanged: (v) =>
                         _editor.updateItemDescription(item.id, v),
                     onWarrantyChanged: (v) =>
                         _editor.updateItemWarranty(item.id, v),
+                    onHsnChanged: (v) => _editor.updateItemHsn(item.id, v),
                     onQuantityChanged: (v) =>
                         _editor.updateItemQuantity(item.id, v),
                     onRateChanged: (v) => _editor.updateItemRate(item.id, v),
+                    onGstPercentChanged: (v) =>
+                        _editor.updateItemGstPercent(item.id, v),
+                    onGstClassificationChanged: (v) =>
+                        _editor.updateItemGstClassification(item.id, v),
                     onManualToggle: (v) =>
                         _editor.toggleManualAmount(item.id, v),
                     onManualAmountChanged: (v) =>
@@ -556,16 +796,16 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 }),
                 OutlinedButton.icon(
                   onPressed: _editor.addItemRow,
-                  icon: const Icon(Icons.add_circle_outline_rounded, size: 24),
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 22),
                   label: const Text('Add Manual Product Row'),
                 ),
 
-                // Live Tabular Preview inside the Editor
+                // Live GST Summary Table
                 if (filledItems.isNotEmpty) ...[
                   const SizedBox(height: 18),
                   const _SectionHeader(
-                    icon: Icons.table_chart_rounded,
-                    title: 'Check Product Table',
+                    icon: Icons.receipt_rounded,
+                    title: 'GST Summary',
                   ),
                   const SizedBox(height: 8),
                   Card(
@@ -575,82 +815,144 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                       child: DataTable(
                         headingRowColor:
                             WidgetStateProperty.all(AppTheme.softPink),
-                        columnSpacing: 16,
+                        columnSpacing: 14,
                         headingTextStyle: const TextStyle(
                           fontWeight: FontWeight.w800,
                           color: AppTheme.deepPink,
-                          fontSize: 13.5,
+                          fontSize: 12.5,
                         ),
                         columns: const [
-                          DataColumn(label: Text('Sl. No.')),
-                          DataColumn(label: Text('Product Description')),
-                          DataColumn(label: Text('Warranty')),
-                          DataColumn(label: Text('QTY')),
-                          DataColumn(label: Text('Rate')),
-                          DataColumn(label: Text('Amount')),
+                          DataColumn(label: Text('TAX %')),
+                          DataColumn(label: Text('Taxable')),
+                          DataColumn(label: Text('CGST')),
+                          DataColumn(label: Text('SGST')),
+                          DataColumn(label: Text('IGST')),
+                          DataColumn(label: Text('Total')),
                         ],
-                        rows: List.generate(filledItems.length, (i) {
-                          final it = filledItems[i];
-                          return DataRow(
+                        rows: [
+                          ...summary.rows.map(
+                            (r) => DataRow(
+                              cells: [
+                                DataCell(
+                                  Text(
+                                    r.rateLabel,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    CurrencyFormatter.formatAmountOnly(
+                                      r.taxableValue,
+                                    ),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    CurrencyFormatter.formatAmountOnly(r.cgst),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    CurrencyFormatter.formatAmountOnly(r.sgst),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    CurrencyFormatter.formatAmountOnly(r.igst),
+                                  ),
+                                ),
+                                DataCell(
+                                  Text(
+                                    CurrencyFormatter.formatAmountOnly(
+                                      r.totalAmount,
+                                    ),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          DataRow(
+                            color: WidgetStateProperty.all(
+                              AppTheme.blushBackground,
+                            ),
                             cells: [
-                              DataCell(Text('${i + 1}')),
-                              DataCell(
-                                ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxWidth: 200),
-                                  child: Text(
-                                    it.description.trim().isEmpty
-                                        ? '-'
-                                        : it.description.trim(),
+                              const DataCell(
+                                Text(
+                                  'TOTAL',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                    color: AppTheme.deepPink,
                                   ),
                                 ),
                               ),
                               DataCell(
                                 Text(
-                                  it.warranty.trim().isEmpty
-                                      ? '-'
-                                      : it.warranty.trim(),
-                                ),
-                              ),
-                              DataCell(
-                                Text(
-                                  it.isManualAmount || it.quantity == null
-                                      ? '-'
-                                      : CurrencyFormatter.formatQuantity(
-                                          it.quantity!,
-                                        ),
-                                ),
-                              ),
-                              DataCell(
-                                Text(
-                                  it.isManualAmount || it.rate == null
-                                      ? '-'
-                                      : CurrencyFormatter.formatAmountOnly(
-                                          it.rate!,
-                                        ),
-                                ),
-                              ),
-                              DataCell(
-                                Text(
-                                  CurrencyFormatter.formatAmountOnly(it.amount),
+                                  CurrencyFormatter.formatAmountOnly(
+                                    summary.total.taxableValue,
+                                  ),
                                   style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  CurrencyFormatter.formatAmountOnly(
+                                    summary.total.cgst,
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  CurrencyFormatter.formatAmountOnly(
+                                    summary.total.sgst,
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  CurrencyFormatter.formatAmountOnly(
+                                    summary.total.igst,
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  CurrencyFormatter.formatAmountOnly(
+                                    summary.total.totalAmount,
+                                  ),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w900,
                                     color: AppTheme.deepPink,
                                   ),
                                 ),
                               ),
                             ],
-                          );
-                        }),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
 
-                // Grand Total & Words Box
+                // Grand Total & Words
                 Container(
-                  padding: const EdgeInsets.all(18),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: AppTheme.softPink,
                     borderRadius: BorderRadius.circular(16),
@@ -664,61 +966,159 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                           const Text(
                             'GRAND TOTAL',
                             style: TextStyle(
-                              fontSize: 18,
+                              fontSize: 17.5,
                               fontWeight: FontWeight.w900,
                               color: AppTheme.deepPink,
-                              letterSpacing: 0.6,
                             ),
                           ),
                           const Spacer(),
                           Text(
-                            CurrencyFormatter.formatUi(_editor.grandTotal),
+                            CurrencyFormatter.formatUi(_editor.payableTotal),
                             style: const TextStyle(
-                              fontSize: 28,
+                              fontSize: 27,
                               fontWeight: FontWeight.w900,
                               color: AppTheme.deepPink,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Text(
-                        AmountInWords.convert(_editor.grandTotal),
+                        AmountInWords.convert(_editor.payableTotal),
                         style: const TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontStyle: FontStyle.italic,
                           fontWeight: FontWeight.w600,
-                          color: AppTheme.textDark,
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
 
-                // Section 4: Owner Digital Signature (Always shows Suresh Kumar.D by default!)
+                // 4. Payment Details
                 const _SectionHeader(
-                  icon: Icons.draw_rounded,
-                  title: '4. Owner Signature',
+                  icon: Icons.payments_outlined,
+                  title: '4. Payment Details',
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          children: ['Cash', 'UPI', 'Card', 'Other']
+                              .map(
+                                (m) => ChoiceChip(
+                                  label: Text(
+                                    m,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: _editor.paymentMethod == m
+                                          ? Colors.white
+                                          : AppTheme.deepPink,
+                                    ),
+                                  ),
+                                  selected: _editor.paymentMethod == m,
+                                  selectedColor: AppTheme.primaryPink,
+                                  onSelected: (_) =>
+                                      _editor.setPaymentMethod(m),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 6,
+                              child: TextField(
+                                controller: _receivedCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d*\.?\d{0,2}'),
+                                  ),
+                                ],
+                                decoration: const InputDecoration(
+                                  labelText: 'Amount Received (Rs.)',
+                                  prefixText: 'Rs. ',
+                                ),
+                                onChanged: _editor.setAmountReceived,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 4,
+                              child: TextField(
+                                controller: _roundOffCtrl,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                  signed: true,
+                                ),
+                                inputFormatters: [moneyFilter],
+                                decoration: const InputDecoration(
+                                  labelText: 'Round-off',
+                                  hintText: '0.00',
+                                ),
+                                onChanged: _editor.setRoundOff,
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_editor.amountReceived != null) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            _editor.changeToReturn > 0
+                                ? 'Change to Return: ${CurrencyFormatter.formatUi(_editor.changeToReturn)}'
+                                : (_editor.balanceDue > 0
+                                    ? 'Balance Due: ${CurrencyFormatter.formatUi(_editor.balanceDue)}'
+                                    : 'Paid in Full'),
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: _editor.balanceDue > 0
+                                  ? AppTheme.dangerRed
+                                  : AppTheme.successGreen,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                // 5. Owner Signature (defaults to Suresh Kumar.D)
+                const _SectionHeader(
+                  icon: Icons.draw_rounded,
+                  title: '5. Owner Signature',
+                ),
+                const SizedBox(height: 8),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       children: [
                         Text(
                           displayCompany,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
-                            fontSize: 14,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.deepPink,
                           ),
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         Container(
-                          height: 108,
+                          height: 100,
                           width: double.infinity,
                           decoration: BoxDecoration(
                             color: Colors.white,
@@ -740,7 +1140,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                   child: Text(
                                     displayOwner.split(' ').take(2).join(' '),
                                     style: const TextStyle(
-                                      fontSize: 26,
+                                      fontSize: 25,
                                       fontWeight: FontWeight.w700,
                                       fontStyle: FontStyle.italic,
                                       color: Color(0xFF1A237E),
@@ -748,19 +1148,18 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                   ),
                                 ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Text(
                           displayOwner,
                           style: const TextStyle(
-                            fontSize: 15.5,
+                            fontSize: 15,
                             fontWeight: FontWeight.w800,
-                            color: AppTheme.textDark,
                           ),
                         ),
                         Text(
                           displayDesignation,
                           style: const TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
                             color: AppTheme.primaryPink,
                           ),
@@ -768,11 +1167,11 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                         const Text(
                           AppDefaults.signatureLabel,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 12,
                             color: AppTheme.textMuted,
                           ),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         Row(
                           children: [
                             Expanded(
@@ -787,7 +1186,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                               ),
                             ),
                             if (sigBytes != null) ...[
-                              const SizedBox(width: 10),
+                              const SizedBox(width: 8),
                               OutlinedButton.icon(
                                 onPressed: () => _editor.setSignature(null),
                                 icon: const Icon(
@@ -811,26 +1210,16 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
 
-                // Preview-before-Printing Actions
                 ElevatedButton.icon(
-                  onPressed: _saving ? null : _previewWithoutFinalizing,
-                  icon: _saving
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.5,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.preview_rounded, size: 26),
+                  onPressed: _saving ? null : _previewAsDraft,
+                  icon: const Icon(Icons.preview_rounded, size: 24),
                   label: const Text('PREVIEW BILL (SAVE DRAFT)'),
                   style: ElevatedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(58),
+                    minimumSize: const Size.fromHeight(56),
                     textStyle: const TextStyle(
-                      fontSize: 17.5,
+                      fontSize: 17,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
@@ -879,14 +1268,16 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, color: AppTheme.primaryPink, size: 24),
+        Icon(icon, color: AppTheme.primaryPink, size: 23),
         const SizedBox(width: 8),
-        Text(
-          title,
-          style: const TextStyle(
-            fontSize: 18.5,
-            fontWeight: FontWeight.w800,
-            color: AppTheme.deepPink,
+        Expanded(
+          child: Text(
+            title,
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.deepPink,
+            ),
           ),
         ),
       ],

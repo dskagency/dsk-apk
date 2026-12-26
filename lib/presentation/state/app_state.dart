@@ -112,7 +112,10 @@ class AppState extends ChangeNotifier {
   }
 
   double totalForDate(DateTime day) =>
-      billsForDate(day).fold<double>(0.0, (sum, b) => sum + b.grandTotal);
+      billsForDate(day).fold<double>(0.0, (sum, b) => sum + b.payableTotal);
+
+  double gstForDate(DateTime day) =>
+      billsForDate(day).fold<double>(0.0, (sum, b) => sum + b.totalGstAmount);
 
   /// Finalized bills saved in the given month (year/month).
   List<Bill> billsForMonth(DateTime month) {
@@ -128,7 +131,19 @@ class AppState extends ChangeNotifier {
   }
 
   double totalForMonth(DateTime month) =>
-      billsForMonth(month).fold<double>(0.0, (sum, b) => sum + b.grandTotal);
+      billsForMonth(month).fold<double>(0.0, (sum, b) => sum + b.payableTotal);
+
+  double gstForMonth(DateTime month) =>
+      billsForMonth(month).fold<double>(0.0, (sum, b) => sum + b.totalGstAmount);
+
+  double cgstForMonth(DateTime month) => billsForMonth(month)
+      .fold<double>(0.0, (sum, b) => sum + b.gstSummary.total.cgst);
+
+  double sgstForMonth(DateTime month) => billsForMonth(month)
+      .fold<double>(0.0, (sum, b) => sum + b.gstSummary.total.sgst);
+
+  double igstForMonth(DateTime month) => billsForMonth(month)
+      .fold<double>(0.0, (sum, b) => sum + b.gstSummary.total.igst);
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -187,7 +202,10 @@ class AppState extends ChangeNotifier {
   // ==================== PRODUCTS ====================
 
   Future<Product?> findProductByBarcode(String barcode) =>
-      _productRepo.findByBarcode(barcode);
+      _productRepo.findByCode(barcode);
+
+  Future<Product?> findProductByCode(String code) =>
+      _productRepo.findByCode(code);
 
   Future<void> saveProduct(Product product) async {
     await _productRepo.saveProduct(product);
@@ -238,8 +256,12 @@ class AppState extends ChangeNotifier {
             description: item.description,
             warranty: item.warranty,
             barcode: item.barcode,
+            qrCode: item.qrCode,
+            hsnCode: item.hsnCode,
             quantity: item.quantity,
             rate: item.rate,
+            gstPercent: item.gstPercent,
+            gstClassification: item.gstClassification,
             isManualAmount: item.isManualAmount,
             manualAmount: item.manualAmount,
           ),
@@ -251,9 +273,13 @@ class AppState extends ChangeNotifier {
       billNumber: newNo,
       billDate: DateTime.now(),
       customerName: source.customerName,
+      customerPhone: source.customerPhone,
       customerAddress: source.customerAddress,
       items: duplicatedItems,
       settings: _settings,
+      isTaxInclusive: source.isTaxInclusive,
+      isInterState: source.isInterState,
+      paymentMethod: source.paymentMethod,
       signatureBase64: source.signatureBase64 ?? _settings.defaultSignatureBase64,
       isDraft: false,
       syncStatus: SyncStatus.pendingUpload,

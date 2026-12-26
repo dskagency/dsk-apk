@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:dsk_bill_app/core/constants/app_defaults.dart';
 
 /// Editable business settings stored locally and synced with Cloud Firestore.
+///
+/// Shop logo (`assets/images/dsk_logo.png`) and owner photograph
+/// (`assets/images/owner_photo.jpg`) are always stored and managed separately.
 class BusinessSettings {
   final String companyName;
   final String ownerName;
@@ -11,13 +14,14 @@ class BusinessSettings {
   final String businessAddress;
   final String phone;
   final String website;
+  final String gstin;
   final String billPrefix;
   final int nextBillNumber;
   final int billNumberPadding;
   final String? defaultSignatureBase64;
-  /// Optional owner-uploaded logo override. When null, the original unmodified
-  /// `assets/images/dsk_logo.png` asset is always used.
   final String? customLogoBase64;
+  final String? ownerPhotoBase64;
+  final bool hideOwnerPhoto;
   final DateTime updatedAt;
 
   const BusinessSettings({
@@ -27,11 +31,14 @@ class BusinessSettings {
     required this.businessAddress,
     required this.phone,
     required this.website,
+    this.gstin = AppDefaults.gstin,
     required this.billPrefix,
     required this.nextBillNumber,
     required this.billNumberPadding,
     this.defaultSignatureBase64,
     this.customLogoBase64,
+    this.ownerPhotoBase64,
+    this.hideOwnerPhoto = false,
     required this.updatedAt,
   });
 
@@ -42,15 +49,17 @@ class BusinessSettings {
         businessAddress: AppDefaults.address,
         phone: AppDefaults.phone,
         website: AppDefaults.website,
+        gstin: AppDefaults.gstin,
         billPrefix: AppDefaults.defaultBillPrefix,
         nextBillNumber: AppDefaults.defaultNextBillNumber,
         billNumberPadding: AppDefaults.defaultBillNumberPadding,
         defaultSignatureBase64: null,
         customLogoBase64: null,
+        ownerPhotoBase64: null,
+        hideOwnerPhoto: false,
         updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
       );
 
-  /// Formats a sequence integer using the configured prefix and padding.
   String formatBillNumber(int sequence) {
     final cleanPrefix = billPrefix.trim().toUpperCase();
     final safeSeq = sequence < 1 ? 1 : sequence;
@@ -64,18 +73,11 @@ class BusinessSettings {
 
   String get previewNextBillNumber => formatBillNumber(nextBillNumber);
 
-  Uint8List? get defaultSignatureBytes {
-    final encoded = defaultSignatureBase64;
-    if (encoded == null || encoded.isEmpty) return null;
-    try {
-      return base64Decode(encoded);
-    } catch (_) {
-      return null;
-    }
-  }
+  Uint8List? get defaultSignatureBytes => _decode(defaultSignatureBase64);
+  Uint8List? get customLogoBytes => _decode(customLogoBase64);
+  Uint8List? get ownerPhotoBytes => _decode(ownerPhotoBase64);
 
-  Uint8List? get customLogoBytes {
-    final encoded = customLogoBase64;
+  static Uint8List? _decode(String? encoded) {
     if (encoded == null || encoded.isEmpty) return null;
     try {
       return base64Decode(encoded);
@@ -91,6 +93,7 @@ class BusinessSettings {
     String? businessAddress,
     String? phone,
     String? website,
+    String? gstin,
     String? billPrefix,
     int? nextBillNumber,
     int? billNumberPadding,
@@ -98,6 +101,9 @@ class BusinessSettings {
     bool clearDefaultSignature = false,
     String? customLogoBase64,
     bool clearCustomLogo = false,
+    String? ownerPhotoBase64,
+    bool clearOwnerPhoto = false,
+    bool? hideOwnerPhoto,
     DateTime? updatedAt,
   }) {
     return BusinessSettings(
@@ -107,6 +113,7 @@ class BusinessSettings {
       businessAddress: businessAddress ?? this.businessAddress,
       phone: phone ?? this.phone,
       website: website ?? this.website,
+      gstin: gstin ?? this.gstin,
       billPrefix: billPrefix ?? this.billPrefix,
       nextBillNumber: nextBillNumber ?? this.nextBillNumber,
       billNumberPadding: billNumberPadding ?? this.billNumberPadding,
@@ -116,6 +123,10 @@ class BusinessSettings {
       customLogoBase64: clearCustomLogo
           ? null
           : (customLogoBase64 ?? this.customLogoBase64),
+      ownerPhotoBase64: clearOwnerPhoto
+          ? null
+          : (ownerPhotoBase64 ?? this.ownerPhotoBase64),
+      hideOwnerPhoto: hideOwnerPhoto ?? this.hideOwnerPhoto,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
@@ -127,11 +138,14 @@ class BusinessSettings {
         'businessAddress': businessAddress.trim(),
         'phone': phone.trim(),
         'website': website.trim(),
+        'gstin': gstin.trim().toUpperCase(),
         'billPrefix': billPrefix.trim().toUpperCase(),
         'nextBillNumber': nextBillNumber < 1 ? 1 : nextBillNumber,
         'billNumberPadding': billNumberPadding.clamp(1, 8),
         'defaultSignatureBase64': defaultSignatureBase64,
         'customLogoBase64': customLogoBase64,
+        'ownerPhotoBase64': ownerPhotoBase64,
+        'hideOwnerPhoto': hideOwnerPhoto,
         'updatedAt': updatedAt.toUtc().toIso8601String(),
       };
 
@@ -176,12 +190,17 @@ class BusinessSettings {
       website: (map['website'] as String?)?.trim().isNotEmpty == true
           ? (map['website'] as String).trim()
           : AppDefaults.website,
+      gstin: (map['gstin'] as String?)?.trim().isNotEmpty == true
+          ? (map['gstin'] as String).trim().toUpperCase()
+          : AppDefaults.gstin,
       billPrefix: (map['billPrefix'] as String?)?.trim() ??
           AppDefaults.defaultBillPrefix,
       nextBillNumber: parsedNext < 1 ? 1 : parsedNext,
       billNumberPadding: parsedPad.clamp(1, 8),
       defaultSignatureBase64: map['defaultSignatureBase64'] as String?,
       customLogoBase64: map['customLogoBase64'] as String?,
+      ownerPhotoBase64: map['ownerPhotoBase64'] as String?,
+      hideOwnerPhoto: (map['hideOwnerPhoto'] as bool?) ?? false,
       updatedAt: parsedUpdated,
     );
   }

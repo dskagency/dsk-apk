@@ -11,6 +11,7 @@ class AppDefaults {
       '105/1G,DSK Agency,Aladi road, PVG palace opposite,Viruthachalam pincode:606001, Tamil Nadu.';
   static const String website = 'https://dskagency.github.io/dskagency/';
   static const String phone = '7092660026, 8220031400';
+  static const String gstin = '33IPZPS9238Q1A0';
 
   static const String billHeading = 'CASH BILL';
   static const String defaultBillPrefix = 'DSK';
@@ -25,5 +26,19 @@ class AppDefaults {
     'assets/images/dsk_logo.png',
     'assets/images/dsk_logo.jpg',
     'assets/images/dsk_logo.jpeg',
+  ];
+
+  static const List<String> ownerPhotoAssetCandidates = <String>[
+    'assets/images/owner_photo.jpg',
+    'assets/images/owner_photo.png',
+    'assets/images/owner_photo.jpeg',
+  ];
+
+  static const List<double> standardGstRates = <double>[0, 5, 12, 18, 28];
+  static const List<String> gstClassifications = <String>[
+    'Taxable',
+    'Exempt',
+    'Nil Rated',
+    'Non-GST',
   ];
 }
