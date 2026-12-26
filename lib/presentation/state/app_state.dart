@@ -7,18 +7,22 @@ import 'package:uuid/uuid.dart';
 import 'package:dsk_bill_app/data/remote/firebase_service.dart';
 import 'package:dsk_bill_app/data/repositories/auth_repository.dart';
 import 'package:dsk_bill_app/data/repositories/bill_repository_impl.dart';
+import 'package:dsk_bill_app/data/repositories/product_repository.dart';
 import 'package:dsk_bill_app/data/repositories/settings_repository_impl.dart';
 import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/domain/models/bill_item.dart';
 import 'package:dsk_bill_app/domain/models/business_settings.dart';
+import 'package:dsk_bill_app/domain/models/product.dart';
 import 'package:dsk_bill_app/domain/repositories/bill_repository.dart';
 import 'package:dsk_bill_app/domain/repositories/settings_repository.dart';
 import 'package:dsk_bill_app/services/bill_number_service.dart';
 import 'package:dsk_bill_app/services/sync_service.dart';
 
-/// Root application state coordinating bills, settings, auth, and two-phone sync.
+/// Root application state coordinating bills, barcode product catalog,
+/// settings, daily/monthly reports, auth, and two-phone sync.
 class AppState extends ChangeNotifier {
   final BillRepository _billRepo;
+  final ProductRepository _productRepo;
   final SettingsRepository _settingsRepo;
   final AuthRepository _authRepo;
   final BillNumberService _billNumberService;
@@ -30,6 +34,7 @@ class AppState extends ChangeNotifier {
 
   BusinessSettings _settings = BusinessSettings.defaults();
   List<Bill> _bills = <Bill>[];
+  List<Product> _products = <Product>[];
   User? _user;
   bool _isLoading = true;
   bool _isSyncing = false;
@@ -38,11 +43,13 @@ class AppState extends ChangeNotifier {
 
   AppState({
     BillRepository? billRepository,
+    ProductRepository? productRepository,
     SettingsRepository? settingsRepository,
     AuthRepository? authRepository,
     BillNumberService? billNumberService,
     SyncService? syncService,
   })  : _billRepo = billRepository ?? BillRepositoryImpl(),
+        _productRepo = productRepository ?? ProductRepository(),
         _settingsRepo = settingsRepository ?? SettingsRepositoryImpl(),
         _authRepo = authRepository ?? AuthRepository(),
         _billNumberService = billNumberService ?? BillNumberService(),
@@ -50,6 +57,7 @@ class AppState extends ChangeNotifier {
 
   BusinessSettings get settings => _settings;
   List<Bill> get bills => List.unmodifiable(_bills);
+  List<Product> get products => List.unmodifiable(_products);
   User? get currentUser => _user;
   bool get isCloudConfigured => _authRepo.isCloudConfigured;
   bool get isSignedIn => _user != null;
@@ -59,7 +67,22 @@ class AppState extends ChangeNotifier {
   DateTime? get lastSyncAt => _lastSyncAt;
   String? get syncNotice => _syncNotice ?? FirebaseService.statusMessage;
 
-  int get totalBillsCount => _bills.where((b) => !b.isDraft).length;
+  /// Only finalized, non-draft, non-deleted bills, deduplicated by unique ID.
+  List<Bill> get finalizedBills {
+    final seen = <String>{};
+    final result = <Bill>[];
+    for (final bill in _bills) {
+      if (bill.isDraft || bill.syncStatus == SyncStatus.pendingDelete) {
+        continue;
+      }
+      if (seen.add(bill.id)) {
+        result.add(bill);
+      }
+    }
+    return result;
+  }
+
+  int get totalBillsCount => finalizedBills.length;
   int get draftsCount => _bills.where((b) => b.isDraft).length;
   int get pendingSyncCount => _bills
       .where(
@@ -69,22 +92,43 @@ class AppState extends ChangeNotifier {
       )
       .length;
 
-  double get totalBilledAmount => _bills
-      .where((b) => !b.isDraft)
-      .fold<double>(0.0, (sum, b) => sum + b.grandTotal);
+  double get totalBilledAmount =>
+      finalizedBills.fold<double>(0.0, (sum, b) => sum + b.grandTotal);
 
-  double get todayBilledAmount {
-    final now = DateTime.now();
-    return _bills
+  double get todayBilledAmount => totalForDate(DateTime.now());
+
+  /// Finalized bills saved on the given calendar day (year/month/day).
+  List<Bill> billsForDate(DateTime day) {
+    final list = finalizedBills
         .where(
           (b) =>
-              !b.isDraft &&
-              b.billDate.year == now.year &&
-              b.billDate.month == now.month &&
-              b.billDate.day == now.day,
+              b.billDate.year == day.year &&
+              b.billDate.month == day.month &&
+              b.billDate.day == day.day,
         )
-        .fold<double>(0.0, (sum, b) => sum + b.grandTotal);
+        .toList();
+    list.sort((a, b) => b.billDate.compareTo(a.billDate));
+    return list;
   }
+
+  double totalForDate(DateTime day) =>
+      billsForDate(day).fold<double>(0.0, (sum, b) => sum + b.grandTotal);
+
+  /// Finalized bills saved in the given month (year/month).
+  List<Bill> billsForMonth(DateTime month) {
+    final list = finalizedBills
+        .where(
+          (b) =>
+              b.billDate.year == month.year &&
+              b.billDate.month == month.month,
+        )
+        .toList();
+    list.sort((a, b) => b.billDate.compareTo(a.billDate));
+    return list;
+  }
+
+  double totalForMonth(DateTime month) =>
+      billsForMonth(month).fold<double>(0.0, (sum, b) => sum + b.grandTotal);
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -92,6 +136,7 @@ class AppState extends ChangeNotifier {
 
     _settings = await _settingsRepo.loadSettings();
     _bills = await _billRepo.getAllBills();
+    _products = await _productRepo.getAllProducts();
     _user = _authRepo.currentUser;
 
     _syncService.startListening(
@@ -139,6 +184,25 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  // ==================== PRODUCTS ====================
+
+  Future<Product?> findProductByBarcode(String barcode) =>
+      _productRepo.findByBarcode(barcode);
+
+  Future<void> saveProduct(Product product) async {
+    await _productRepo.saveProduct(product);
+    _products = await _productRepo.getAllProducts();
+    notifyListeners();
+  }
+
+  Future<void> deleteProduct(String id) async {
+    await _productRepo.deleteProduct(id);
+    _products = await _productRepo.getAllProducts();
+    notifyListeners();
+  }
+
+  // ==================== BILLS ====================
+
   String suggestNextBillNumber() => _billNumberService.suggestNextBillNumber(
         settings: _settings,
         existingBills: _bills,
@@ -150,7 +214,6 @@ class AppState extends ChangeNotifier {
     final saved = await _billRepo.saveBill(bill);
     _bills = await _billRepo.getAllBills();
 
-    // Advance next bill number if this finalized bill used sequence >= current
     if (!bill.isDraft && isNewBill) {
       final seq = _billNumberService.extractSequence(bill.billNumber);
       if (seq != null && seq >= _settings.nextBillNumber) {
@@ -165,7 +228,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Creates an editable duplicate copy of an existing bill with a brand new
-  /// bill number and today's date.
+  /// bill number and today's date & time.
   Bill createDuplicateBill(Bill source) {
     final newNo = suggestNextBillNumber();
     final duplicatedItems = source.items
@@ -173,6 +236,8 @@ class AppState extends ChangeNotifier {
           (item) => BillItem(
             id: _uuid.v4(),
             description: item.description,
+            warranty: item.warranty,
+            barcode: item.barcode,
             quantity: item.quantity,
             rate: item.rate,
             isManualAmount: item.isManualAmount,

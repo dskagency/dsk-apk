@@ -10,10 +10,18 @@ import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/domain/repositories/bill_repository.dart';
 import 'package:dsk_bill_app/presentation/state/app_state.dart';
 import 'package:dsk_bill_app/presentation/state/bill_editor_controller.dart';
+import 'package:dsk_bill_app/presentation/widgets/barcode_scanner_dialog.dart';
 import 'package:dsk_bill_app/presentation/widgets/bill_item_row.dart';
+import 'package:dsk_bill_app/presentation/widgets/product_form_dialog.dart';
 import 'package:dsk_bill_app/presentation/widgets/signature_pad_dialog.dart';
 
-/// Easy, large-button Cash Bill Creation & Editing screen.
+/// Complete Cash Bill Creation & Editing screen supporting:
+/// - Camera + USB/Bluetooth barcode scanning with automatic product lookup
+/// - Manual product entry (Product Description, Warranty, QTY, Rate, Amount)
+/// - Live tabular bill verification before PDF preview
+/// - Auto Date & Day (preserved on editing old bills)
+/// - Owner signature defaulting to Suresh Kumar.D
+/// - Draft -> Preview -> Edit -> Save Final Bill -> Print workflow
 class CreateBillScreen extends StatefulWidget {
   final Bill? existingBill;
   final bool treatAsNew;
@@ -38,7 +46,9 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
   late final TextEditingController _billNoCtrl;
   late final TextEditingController _custNameCtrl;
   late final TextEditingController _custAddrCtrl;
+  late final TextEditingController _barcodeInputCtrl;
   bool _saving = false;
+  bool _incrementDuplicate = true;
 
   @override
   void initState() {
@@ -58,6 +68,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     _billNoCtrl = TextEditingController(text: _editor.billNumber);
     _custNameCtrl = TextEditingController(text: _editor.customerName);
     _custAddrCtrl = TextEditingController(text: _editor.customerAddress);
+    _barcodeInputCtrl = TextEditingController();
   }
 
   @override
@@ -65,6 +76,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     _billNoCtrl.dispose();
     _custNameCtrl.dispose();
     _custAddrCtrl.dispose();
+    _barcodeInputCtrl.dispose();
     _editor.dispose();
     super.dispose();
   }
@@ -77,8 +89,91 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
       lastDate: DateTime(2040),
     );
     if (picked != null) {
-      _editor.setBillDate(picked);
+      final preservedTime = DateTime(
+        picked.year,
+        picked.month,
+        picked.day,
+        _editor.billDate.hour,
+        _editor.billDate.minute,
+      );
+      _editor.setBillDate(preservedTime);
     }
+  }
+
+  Future<void> _openCameraBarcodeScanner() async {
+    final code = await BarcodeScannerDialog.show(context);
+    if (code == null || code.trim().isEmpty || !mounted) return;
+    await _handleBarcodeScanned(code.trim());
+  }
+
+  /// Handles any barcode coming from camera, USB scanner, or Bluetooth scanner.
+  Future<void> _handleBarcodeScanned(String rawCode) async {
+    final code = rawCode.trim();
+    if (code.isEmpty) return;
+
+    final appState = context.read<AppState>();
+    final messenger = ScaffoldMessenger.of(context);
+    final found = await appState.findProductByBarcode(code);
+    if (!mounted) return;
+
+    if (found != null) {
+      final incremented = _editor.addProduct(
+        found,
+        incrementIfDuplicate: _incrementDuplicate,
+      );
+      _barcodeInputCtrl.clear();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            incremented
+                ? 'Increased QTY for "${found.description}"'
+                : 'Added "${found.description}" (Rs. ${CurrencyFormatter.formatAmountOnly(found.rate)})',
+          ),
+        ),
+      );
+      return;
+    }
+
+    // New barcode — offer immediate registration & auto-add to bill.
+    final register = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('New Barcode Detected'),
+        content: Text(
+          'Barcode "$code" is not saved in your product list yet.\n\n'
+          'Would you like to register this product now so future scans auto-fill it?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(minimumSize: const Size(140, 44)),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.add_box_rounded),
+            label: const Text('Register Product'),
+          ),
+        ],
+      ),
+    );
+
+    if (register != true || !mounted) return;
+    final created = await ProductFormDialog.show(
+      context,
+      initialBarcode: code,
+      title: 'Register New Barcode Product',
+    );
+    if (created == null || !mounted) return;
+    await appState.saveProduct(created);
+    if (!mounted) return;
+    _editor.addProduct(created, incrementIfDuplicate: _incrementDuplicate);
+    _barcodeInputCtrl.clear();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Registered & added "${created.description}"'),
+      ),
+    );
   }
 
   Future<void> _captureSignature() async {
@@ -92,6 +187,25 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
     if (bytes != null) {
       _editor.setSignature(bytes);
     }
+  }
+
+  Future<void> _previewWithoutFinalizing() async {
+    _editor.setBillNumber(_billNoCtrl.text);
+    _editor.setCustomerName(_custNameCtrl.text);
+    _editor.setCustomerAddress(_custAddrCtrl.text);
+
+    final hasAnyItem = _editor.items.any((e) => e.hasContent);
+    if (!hasAnyItem) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter or scan at least one product to preview.'),
+        ),
+      );
+      return;
+    }
+
+    // Auto-save as draft first so nothing is lost before printing.
+    await _save(isDraft: true, openPreview: true);
   }
 
   Future<void> _save({
@@ -108,7 +222,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
       if (!hasAnyItem) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Please enter at least one work description or amount.'),
+            content: Text('Please enter or scan at least one product.'),
           ),
         );
         return;
@@ -128,12 +242,15 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
         isNewBill: _editor.isNewBill,
       );
 
+      // Update local editor state if user returned from preview after saving draft
+      _editor.isNewBill = false;
+
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             isDraft
-                ? 'Draft saved offline (${saved.billNumber}).'
+                ? 'Draft saved (${saved.billNumber}). Verify PDF before printing.'
                 : 'Cash bill ${saved.billNumber} saved!',
           ),
         ),
@@ -173,6 +290,11 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
   Widget build(BuildContext context) {
     final settings = context.watch<AppState>().settings;
     final isEditing = widget.existingBill != null && !widget.treatAsNew;
+    final displayCompany =
+        widget.existingBill?.companyName ?? settings.companyName;
+    final displayOwner = widget.existingBill?.ownerName ?? settings.ownerName;
+    final displayDesignation =
+        widget.existingBill?.designation ?? settings.designation;
 
     return Scaffold(
       appBar: AppBar(
@@ -191,12 +313,13 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
         listenable: _editor,
         builder: (context, _) {
           final sigBytes = _editor.signatureBytes;
+          final filledItems = _editor.items.where((e) => e.hasContent).toList();
           return Form(
             key: _formKey,
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                // Section 1: Bill Number & Date
+                // Section 1: Bill Number, Date & Day
                 const _SectionHeader(
                   icon: Icons.tag_rounded,
                   title: '1. Bill Information',
@@ -205,65 +328,69 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final wide = constraints.maxWidth >= 520;
-                        final billNoField = TextFormField(
-                          controller: _billNoCtrl,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.deepPink,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Bill Number',
-                            hintText: 'DSK-001',
-                          ),
-                          validator: (val) =>
-                              (val == null || val.trim().isEmpty)
-                                  ? 'Enter bill number'
-                                  : null,
-                        );
-
-                        final dateField = InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: _pickDate,
-                          child: InputDecorator(
-                            decoration: const InputDecoration(
-                              labelText: 'Bill Date',
-                              suffixIcon: Icon(
-                                Icons.calendar_today_rounded,
-                                color: AppTheme.primaryPink,
-                              ),
-                            ),
-                            child: Text(
-                              DateFormatter.formatBillDate(_editor.billDate),
+                    child: Column(
+                      children: [
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final wide = constraints.maxWidth >= 520;
+                            final billNoField = TextFormField(
+                              controller: _billNoCtrl,
                               style: const TextStyle(
                                 fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.textDark,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.deepPink,
                               ),
-                            ),
-                          ),
-                        );
+                              decoration: const InputDecoration(
+                                labelText: 'Bill Number',
+                                hintText: 'DSK-001',
+                              ),
+                              validator: (val) =>
+                                  (val == null || val.trim().isEmpty)
+                                      ? 'Enter bill number'
+                                      : null,
+                            );
 
-                        if (wide) {
-                          return Row(
-                            children: [
-                              Expanded(child: billNoField),
-                              const SizedBox(width: 12),
-                              Expanded(child: dateField),
-                            ],
-                          );
-                        }
-                        return Column(
-                          children: [
-                            billNoField,
-                            const SizedBox(height: 12),
-                            dateField,
-                          ],
-                        );
-                      },
+                            final dateField = InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: _pickDate,
+                              child: InputDecorator(
+                                decoration: const InputDecoration(
+                                  labelText: 'Date & Day',
+                                  suffixIcon: Icon(
+                                    Icons.calendar_today_rounded,
+                                    color: AppTheme.primaryPink,
+                                  ),
+                                ),
+                                child: Text(
+                                  '${DateFormatter.formatBillDate(_editor.billDate)} (${DateFormatter.formatDayName(_editor.billDate)})',
+                                  style: const TextStyle(
+                                    fontSize: 16.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textDark,
+                                  ),
+                                ),
+                              ),
+                            );
+
+                            if (wide) {
+                              return Row(
+                                children: [
+                                  Expanded(flex: 4, child: billNoField),
+                                  const SizedBox(width: 12),
+                                  Expanded(flex: 6, child: dateField),
+                                ],
+                              );
+                            }
+                            return Column(
+                              children: [
+                                billNoField,
+                                const SizedBox(height: 12),
+                                dateField,
+                              ],
+                            );
+                          },
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -313,12 +440,99 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // Section 3: Work Descriptions & Items
+                // Section 3: Barcode Scanner & Product Entry
                 const _SectionHeader(
-                  icon: Icons.list_alt_rounded,
-                  title: '3. Work Descriptions & Amounts',
+                  icon: Icons.qr_code_scanner_rounded,
+                  title: '3. Scan Barcode or Add Products',
                 ),
                 const SizedBox(height: 10),
+                Card(
+                  color: AppTheme.blushBackground,
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: _openCameraBarcodeScanner,
+                          icon: const Icon(
+                            Icons.qr_code_scanner_rounded,
+                            size: 26,
+                          ),
+                          label: const Text('SCAN PRODUCT BARCODE'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.brandBlack,
+                            foregroundColor: AppTheme.brandGoldLight,
+                            side: const BorderSide(
+                              color: AppTheme.brandGold,
+                              width: 1.6,
+                            ),
+                            minimumSize: const Size.fromHeight(54),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _barcodeInputCtrl,
+                                textInputAction: TextInputAction.search,
+                                decoration: const InputDecoration(
+                                  labelText: 'USB / Bluetooth Scanner Input',
+                                  hintText: 'Scan barcode & press Enter',
+                                  prefixIcon: Icon(Icons.barcode_reader),
+                                ),
+                                onSubmitted: _handleBarcodeScanned,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              height: 54,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.primaryPink,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: () => _handleBarcodeScanned(
+                                  _barcodeInputCtrl.text,
+                                ),
+                                child: const Text('Add'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        InkWell(
+                          onTap: () => setState(
+                            () => _incrementDuplicate = !_incrementDuplicate,
+                          ),
+                          child: Row(
+                            children: [
+                              Checkbox(
+                                value: _incrementDuplicate,
+                                activeColor: AppTheme.primaryPink,
+                                onChanged: (v) => setState(
+                                  () => _incrementDuplicate = v ?? true,
+                                ),
+                              ),
+                              const Expanded(
+                                child: Text(
+                                  'Increase QTY if same barcode is scanned again',
+                                  style: TextStyle(fontSize: 13.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Product Item Rows (Manual + Scanned together!)
                 ...List.generate(_editor.items.length, (idx) {
                   final item = _editor.items[idx];
                   return BillItemRow(
@@ -328,6 +542,8 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     canRemove: _editor.items.length > 1,
                     onDescriptionChanged: (v) =>
                         _editor.updateItemDescription(item.id, v),
+                    onWarrantyChanged: (v) =>
+                        _editor.updateItemWarranty(item.id, v),
                     onQuantityChanged: (v) =>
                         _editor.updateItemQuantity(item.id, v),
                     onRateChanged: (v) => _editor.updateItemRate(item.id, v),
@@ -341,11 +557,98 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 OutlinedButton.icon(
                   onPressed: _editor.addItemRow,
                   icon: const Icon(Icons.add_circle_outline_rounded, size: 24),
-                  label: const Text('Add Another Work Row'),
+                  label: const Text('Add Manual Product Row'),
                 ),
+
+                // Live Tabular Preview inside the Editor
+                if (filledItems.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  const _SectionHeader(
+                    icon: Icons.table_chart_rounded,
+                    title: 'Check Product Table',
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    clipBehavior: Clip.antiAlias,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: DataTable(
+                        headingRowColor:
+                            WidgetStateProperty.all(AppTheme.softPink),
+                        columnSpacing: 16,
+                        headingTextStyle: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.deepPink,
+                          fontSize: 13.5,
+                        ),
+                        columns: const [
+                          DataColumn(label: Text('Sl. No.')),
+                          DataColumn(label: Text('Product Description')),
+                          DataColumn(label: Text('Warranty')),
+                          DataColumn(label: Text('QTY')),
+                          DataColumn(label: Text('Rate')),
+                          DataColumn(label: Text('Amount')),
+                        ],
+                        rows: List.generate(filledItems.length, (i) {
+                          final it = filledItems[i];
+                          return DataRow(
+                            cells: [
+                              DataCell(Text('${i + 1}')),
+                              DataCell(
+                                ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 200),
+                                  child: Text(
+                                    it.description.trim().isEmpty
+                                        ? '-'
+                                        : it.description.trim(),
+                                  ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  it.warranty.trim().isEmpty
+                                      ? '-'
+                                      : it.warranty.trim(),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  it.isManualAmount || it.quantity == null
+                                      ? '-'
+                                      : CurrencyFormatter.formatQuantity(
+                                          it.quantity!,
+                                        ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  it.isManualAmount || it.rate == null
+                                      ? '-'
+                                      : CurrencyFormatter.formatAmountOnly(
+                                          it.rate!,
+                                        ),
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  CurrencyFormatter.formatAmountOnly(it.amount),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.deepPink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        }),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 18),
 
-                // Grand Total Box
+                // Grand Total & Words Box
                 Container(
                   padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
@@ -393,7 +696,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // Section 4: Owner Digital Signature
+                // Section 4: Owner Digital Signature (Always shows Suresh Kumar.D by default!)
                 const _SectionHeader(
                   icon: Icons.draw_rounded,
                   title: '4. Owner Signature',
@@ -405,7 +708,8 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                     child: Column(
                       children: [
                         Text(
-                          'For ${widget.existingBill?.companyName ?? settings.companyName}',
+                          displayCompany,
+                          textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
@@ -414,7 +718,7 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                         ),
                         const SizedBox(height: 10),
                         Container(
-                          height: 110,
+                          height: 108,
                           width: double.infinity,
                           decoration: BoxDecoration(
                             color: Colors.white,
@@ -432,28 +736,29 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                     fit: BoxFit.contain,
                                   ),
                                 )
-                              : const Center(
+                              : Center(
                                   child: Text(
-                                    'No signature added yet',
-                                    style: TextStyle(
-                                      color: AppTheme.textMuted,
-                                      fontSize: 15,
+                                    displayOwner.split(' ').take(2).join(' '),
+                                    style: const TextStyle(
+                                      fontSize: 26,
+                                      fontWeight: FontWeight.w700,
+                                      fontStyle: FontStyle.italic,
+                                      color: Color(0xFF1A237E),
                                     ),
                                   ),
                                 ),
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          widget.existingBill?.ownerName ?? settings.ownerName,
+                          displayOwner,
                           style: const TextStyle(
-                            fontSize: 15,
+                            fontSize: 15.5,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.textDark,
                           ),
                         ),
                         Text(
-                          widget.existingBill?.designation ??
-                              settings.designation,
+                          displayDesignation,
                           style: const TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
@@ -475,7 +780,9 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                                 onPressed: _captureSignature,
                                 icon: const Icon(Icons.draw_rounded),
                                 label: Text(
-                                  sigBytes == null ? 'Sign Now' : 'Sign Again',
+                                  sigBytes == null
+                                      ? 'Add Signature'
+                                      : 'Edit Signature',
                                 ),
                               ),
                             ),
@@ -506,11 +813,9 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                 ),
                 const SizedBox(height: 24),
 
-                // Save & Preview Buttons
+                // Preview-before-Printing Actions
                 ElevatedButton.icon(
-                  onPressed: _saving
-                      ? null
-                      : () => _save(isDraft: false, openPreview: true),
+                  onPressed: _saving ? null : _previewWithoutFinalizing,
                   icon: _saving
                       ? const SizedBox(
                           width: 22,
@@ -520,23 +825,39 @@ class _CreateBillScreenState extends State<CreateBillScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : const Icon(Icons.picture_as_pdf_rounded, size: 26),
-                  label: const Text('SAVE & PREVIEW PDF'),
+                      : const Icon(Icons.preview_rounded, size: 26),
+                  label: const Text('PREVIEW BILL (SAVE DRAFT)'),
                   style: ElevatedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(60),
+                    minimumSize: const Size.fromHeight(58),
                     textStyle: const TextStyle(
-                      fontSize: 18,
+                      fontSize: 17.5,
                       fontWeight: FontWeight.w900,
                     ),
                   ),
                 ),
                 const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: _saving
-                      ? null
-                      : () => _save(isDraft: false, openPreview: false),
-                  icon: const Icon(Icons.save_rounded),
-                  label: const Text('Save Bill Only'),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => _save(isDraft: false, openPreview: true),
+                        icon: const Icon(Icons.picture_as_pdf_rounded),
+                        label: const Text('Save & PDF'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => _save(isDraft: false, openPreview: false),
+                        icon: const Icon(Icons.save_rounded),
+                        label: const Text('Save Bill'),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 30),
               ],
@@ -563,7 +884,7 @@ class _SectionHeader extends StatelessWidget {
         Text(
           title,
           style: const TextStyle(
-            fontSize: 19,
+            fontSize: 18.5,
             fontWeight: FontWeight.w800,
             color: AppTheme.deepPink,
           ),

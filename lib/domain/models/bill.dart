@@ -63,6 +63,8 @@ class Bill {
 
   // Optional per-bill owner signature PNG bytes (base64 encoded for storage)
   final String? signatureBase64;
+  // Optional historical snapshot of a custom logo override (null = original asset)
+  final String? customLogoBase64;
 
   // Metadata
   final bool isDraft;
@@ -84,6 +86,7 @@ class Bill {
     required this.businessPhone,
     required this.website,
     this.signatureBase64,
+    this.customLogoBase64,
     this.isDraft = false,
     this.syncStatus = SyncStatus.pendingUpload,
     required this.createdAt,
@@ -100,6 +103,17 @@ class Bill {
   /// Decoded PNG signature bytes, if present and valid.
   Uint8List? get signatureBytes {
     final encoded = signatureBase64;
+    if (encoded == null || encoded.isEmpty) return null;
+    try {
+      return base64Decode(encoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Decoded custom logo bytes, if this bill captured a custom override.
+  Uint8List? get customLogoBytes {
+    final encoded = customLogoBase64;
     if (encoded == null || encoded.isEmpty) return null;
     try {
       return base64Decode(encoded);
@@ -136,6 +150,7 @@ class Bill {
       businessPhone: settings.phone,
       website: settings.website,
       signatureBase64: signatureBase64 ?? settings.defaultSignatureBase64,
+      customLogoBase64: settings.customLogoBase64,
       isDraft: isDraft,
       syncStatus: syncStatus,
       createdAt: now,
@@ -158,6 +173,8 @@ class Bill {
     String? website,
     String? signatureBase64,
     bool clearSignature = false,
+    String? customLogoBase64,
+    bool clearCustomLogo = false,
     bool? isDraft,
     SyncStatus? syncStatus,
     DateTime? createdAt,
@@ -178,6 +195,9 @@ class Bill {
       website: website ?? this.website,
       signatureBase64:
           clearSignature ? null : (signatureBase64 ?? this.signatureBase64),
+      customLogoBase64: clearCustomLogo
+          ? null
+          : (customLogoBase64 ?? this.customLogoBase64),
       isDraft: isDraft ?? this.isDraft,
       syncStatus: syncStatus ?? this.syncStatus,
       createdAt: createdAt ?? this.createdAt,
@@ -202,6 +222,7 @@ class Bill {
         'businessPhone': businessPhone,
         'website': website,
         'signatureBase64': signatureBase64,
+        'customLogoBase64': customLogoBase64,
         'isDraft': isDraft,
         'createdAt': createdAt.toUtc().toIso8601String(),
         'updatedAt': updatedAt.toUtc().toIso8601String(),
@@ -243,6 +264,7 @@ class Bill {
       businessPhone: (map['businessPhone'] as String?) ?? AppDefaults.phone,
       website: (map['website'] as String?) ?? AppDefaults.website,
       signatureBase64: map['signatureBase64'] as String?,
+      customLogoBase64: map['customLogoBase64'] as String?,
       isDraft: (map['isDraft'] as bool?) ?? false,
       syncStatus: map['syncStatus'] is String
           ? SyncStatusX.fromWire(map['syncStatus'] as String)

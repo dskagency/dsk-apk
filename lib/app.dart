@@ -7,6 +7,7 @@ import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/presentation/screens/create_bill_screen.dart';
 import 'package:dsk_bill_app/presentation/screens/dashboard_screen.dart';
 import 'package:dsk_bill_app/presentation/screens/pdf_preview_screen.dart';
+import 'package:dsk_bill_app/presentation/screens/products_screen.dart';
 import 'package:dsk_bill_app/presentation/screens/profile_account_screen.dart';
 import 'package:dsk_bill_app/presentation/screens/saved_bills_screen.dart';
 import 'package:dsk_bill_app/presentation/screens/settings_screen.dart';
@@ -89,6 +90,14 @@ class _HomeCoordinatorState extends State<_HomeCoordinator> {
     );
   }
 
+  void _openAccount() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ProfileAccountScreen(),
+      ),
+    );
+  }
+
   Future<void> _confirmDeleteBill(Bill bill) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -126,7 +135,6 @@ class _HomeCoordinatorState extends State<_HomeCoordinator> {
 
   void _onDestinationSelected(int index) {
     if (index == 1 && _tabIndex != 1) {
-      // Starting fresh when tapping "New Bill" directly
       _openNewBill();
       return;
     }
@@ -147,8 +155,10 @@ class _HomeCoordinatorState extends State<_HomeCoordinator> {
     final Widget screen = switch (_tabIndex) {
       0 => DashboardScreen(
           onCreateNewBill: _openNewBill,
-          onOpenSavedBills: () => setState(() => _tabIndex = 2),
-          onOpenSettings: () => setState(() => _tabIndex = 3),
+          onOpenProducts: () => setState(() => _tabIndex = 2),
+          onOpenSavedBills: () => setState(() => _tabIndex = 3),
+          onOpenSettings: () => setState(() => _tabIndex = 4),
+          onOpenAccount: _openAccount,
           onPreviewBill: _openPdfPreview,
           onEditBill: _openEditBill,
           onDuplicateBill: _openDuplicateBill,
@@ -159,19 +169,19 @@ class _HomeCoordinatorState extends State<_HomeCoordinator> {
           existingBill: _editorBill,
           treatAsNew: _editorTreatAsNew,
           onBillSavedAndPreview: (saved) {
-            setState(() => _tabIndex = 2);
+            setState(() => _tabIndex = 3);
             _openPdfPreview(saved);
           },
-          onBillSavedOnly: (_) => setState(() => _tabIndex = 2),
+          onBillSavedOnly: (_) => setState(() => _tabIndex = 3),
         ),
-      2 => SavedBillsScreen(
+      2 => const ProductsScreen(),
+      3 => SavedBillsScreen(
           onPreviewBill: _openPdfPreview,
           onEditBill: _openEditBill,
           onDuplicateBill: _openDuplicateBill,
           onDeleteBill: _confirmDeleteBill,
         ),
-      3 => const SettingsScreen(),
-      _ => const ProfileAccountScreen(),
+      _ => SettingsScreen(onOpenAccount: _openAccount),
     };
 
     return ResponsiveShell(

@@ -7,10 +7,13 @@ import 'package:sqflite/sqflite.dart';
 
 import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/domain/models/business_settings.dart';
+import 'package:dsk_bill_app/domain/models/product.dart';
 
 /// Offline-first local persistence layer.
 ///
-/// - Uses SQLite (`sqflite`) on Android and iOS for reliable offline bills & drafts.
+/// - Uses SQLite (`sqflite`) on Android and iOS for reliable offline bills,
+///   drafts, and barcode product catalog.
+/// - Safe schema migration from v1 -> v2 preserves all existing saved bills.
 /// - Uses `SharedPreferences` JSON storage on Web so the exact same code runs
 ///   in browsers/laptops without extra web worker setup.
 class LocalDatabase {
@@ -19,10 +22,12 @@ class LocalDatabase {
   static final LocalDatabase instance = LocalDatabase._();
 
   static const String _dbName = 'dsk_agency_billing.db';
-  static const int _dbVersion = 1;
+  static const int _dbVersion = 2;
   static const String _billsTable = 'bills';
+  static const String _productsTable = 'products';
   static const String _settingsPrefsKey = 'dsk_business_settings_v1';
   static const String _webBillsPrefsKey = 'dsk_bills_web_v1';
+  static const String _webProductsPrefsKey = 'dsk_products_web_v1';
 
   Database? _db;
 
@@ -34,30 +39,63 @@ class LocalDatabase {
       fullPath,
       version: _dbVersion,
       onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE $_billsTable (
-            id TEXT PRIMARY KEY,
-            bill_number TEXT NOT NULL,
-            normalized_bill_number TEXT NOT NULL,
-            bill_date TEXT NOT NULL,
-            customer_name TEXT NOT NULL,
-            grand_total REAL NOT NULL,
-            is_draft INTEGER NOT NULL DEFAULT 0,
-            sync_status TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            payload_json TEXT NOT NULL
-          )
-        ''');
-        await db.execute(
-          'CREATE INDEX idx_bills_date ON $_billsTable (bill_date DESC)',
-        );
-        await db.execute(
-          'CREATE INDEX idx_bills_norm_no ON $_billsTable (normalized_bill_number)',
-        );
+        await _createBillsTable(db);
+        await _createProductsTable(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          // Safe migration: never drops existing bills table or saved data.
+          await _createProductsTable(db);
+        }
       },
     );
     return _db!;
   }
+
+  Future<void> _createBillsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_billsTable (
+        id TEXT PRIMARY KEY,
+        bill_number TEXT NOT NULL,
+        normalized_bill_number TEXT NOT NULL,
+        bill_date TEXT NOT NULL,
+        customer_name TEXT NOT NULL,
+        grand_total REAL NOT NULL,
+        is_draft INTEGER NOT NULL DEFAULT 0,
+        sync_status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bills_date ON $_billsTable (bill_date DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_bills_norm_no ON $_billsTable (normalized_bill_number)',
+    );
+  }
+
+  Future<void> _createProductsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_productsTable (
+        id TEXT PRIMARY KEY,
+        barcode TEXT NOT NULL,
+        normalized_barcode TEXT NOT NULL,
+        description TEXT NOT NULL,
+        warranty TEXT NOT NULL DEFAULT '',
+        rate REAL NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_barcode ON $_productsTable (normalized_barcode)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_products_desc ON $_productsTable (description)',
+    );
+  }
+
+  // ==================== BILLS ====================
 
   Future<List<Bill>> getAllBills({bool includePendingDelete = false}) async {
     final List<Bill> bills;
@@ -65,7 +103,10 @@ class LocalDatabase {
       bills = await _readWebBills();
     } else {
       final db = await _openDb();
-      final rows = await db.query(_billsTable, orderBy: 'bill_date DESC, updated_at DESC');
+      final rows = await db.query(
+        _billsTable,
+        orderBy: 'bill_date DESC, updated_at DESC',
+      );
       bills = rows
           .map((row) {
             final payload = row['payload_json'] as String?;
@@ -169,6 +210,117 @@ class LocalDatabase {
     await db.delete(_billsTable, where: 'id = ?', whereArgs: [id]);
   }
 
+  // ==================== PRODUCTS (BARCODE CATALOG) ====================
+
+  Future<List<Product>> getAllProducts() async {
+    if (kIsWeb) {
+      final list = await _readWebProducts();
+      list.sort(
+        (a, b) => a.description.toLowerCase().compareTo(
+              b.description.toLowerCase(),
+            ),
+      );
+      return list;
+    }
+
+    final db = await _openDb();
+    final rows = await db.query(
+      _productsTable,
+      orderBy: 'LOWER(description) ASC',
+    );
+    return rows
+        .map(
+          (row) => Product(
+            id: (row['id'] as String?) ?? '',
+            barcode: (row['barcode'] as String?) ?? '',
+            description: (row['description'] as String?) ?? '',
+            warranty: (row['warranty'] as String?) ?? '',
+            rate: (row['rate'] as num?)?.toDouble() ?? 0.0,
+            updatedAt:
+                DateTime.tryParse((row['updated_at'] as String?) ?? '')
+                        ?.toLocal() ??
+                    DateTime.now(),
+          ),
+        )
+        .toList();
+  }
+
+  Future<Product?> getProductByBarcode(String barcode) async {
+    final norm = barcode.trim().toUpperCase();
+    if (norm.isEmpty) return null;
+
+    if (kIsWeb) {
+      final list = await _readWebProducts();
+      for (final p in list) {
+        if (p.normalizedBarcode == norm) return p;
+      }
+      return null;
+    }
+
+    final db = await _openDb();
+    final rows = await db.query(
+      _productsTable,
+      where: 'normalized_barcode = ?',
+      whereArgs: [norm],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    return Product(
+      id: (row['id'] as String?) ?? '',
+      barcode: (row['barcode'] as String?) ?? '',
+      description: (row['description'] as String?) ?? '',
+      warranty: (row['warranty'] as String?) ?? '',
+      rate: (row['rate'] as num?)?.toDouble() ?? 0.0,
+      updatedAt: DateTime.tryParse((row['updated_at'] as String?) ?? '')
+              ?.toLocal() ??
+          DateTime.now(),
+    );
+  }
+
+  Future<void> upsertProduct(Product product) async {
+    if (kIsWeb) {
+      final list = await _readWebProducts();
+      final idx = list.indexWhere((e) => e.id == product.id);
+      if (idx >= 0) {
+        list[idx] = product;
+      } else {
+        list.add(product);
+      }
+      await _writeWebProducts(list);
+      return;
+    }
+
+    final db = await _openDb();
+    await db.insert(
+      _productsTable,
+      <String, dynamic>{
+        'id': product.id,
+        'barcode': product.barcode.trim(),
+        'normalized_barcode': product.normalizedBarcode,
+        'description': product.description.trim(),
+        'warranty': product.warranty.trim(),
+        'rate': product.rate,
+        'updated_at': product.updatedAt.toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteProduct(String id) async {
+    if (kIsWeb) {
+      final list = await _readWebProducts();
+      list.removeWhere((e) => e.id == id);
+      await _writeWebProducts(list);
+      return;
+    }
+
+    final db = await _openDb();
+    await db.delete(_productsTable, where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==================== SETTINGS ====================
+
   Future<BusinessSettings> loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_settingsPrefsKey);
@@ -187,6 +339,8 @@ class LocalDatabase {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_settingsPrefsKey, jsonEncode(settings.toMap()));
   }
+
+  // ==================== WEB HELPERS ====================
 
   Future<List<Bill>> _readWebBills() async {
     final prefs = await SharedPreferences.getInstance();
@@ -207,5 +361,26 @@ class LocalDatabase {
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(bills.map((e) => e.toLocalMap()).toList());
     await prefs.setString(_webBillsPrefsKey, encoded);
+  }
+
+  Future<List<Product>> _readWebProducts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_webProductsPrefsKey);
+    if (raw == null || raw.isEmpty) return <Product>[];
+    try {
+      final decoded = jsonDecode(raw) as List<dynamic>;
+      return decoded
+          .whereType<Map>()
+          .map((e) => Product.fromMap(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return <Product>[];
+    }
+  }
+
+  Future<void> _writeWebProducts(List<Product> products) async {
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = jsonEncode(products.map((e) => e.toMap()).toList());
+    await prefs.setString(_webProductsPrefsKey, encoded);
   }
 }

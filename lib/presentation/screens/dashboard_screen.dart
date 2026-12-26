@@ -3,15 +3,19 @@ import 'package:provider/provider.dart';
 
 import 'package:dsk_bill_app/core/theme/app_theme.dart';
 import 'package:dsk_bill_app/core/utils/currency_formatter.dart';
+import 'package:dsk_bill_app/core/utils/date_formatter.dart';
 import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/presentation/state/app_state.dart';
 import 'package:dsk_bill_app/presentation/widgets/bill_card.dart';
 import 'package:dsk_bill_app/presentation/widgets/dsk_logo_widget.dart';
 
-class DashboardScreen extends StatelessWidget {
+/// Shop Dashboard with Daily & Monthly Bill Reports (excludes drafts & deleted bills).
+class DashboardScreen extends StatefulWidget {
   final VoidCallback onCreateNewBill;
+  final VoidCallback onOpenProducts;
   final VoidCallback onOpenSavedBills;
   final VoidCallback onOpenSettings;
+  final VoidCallback onOpenAccount;
   final ValueChanged<Bill> onPreviewBill;
   final ValueChanged<Bill> onEditBill;
   final ValueChanged<Bill> onDuplicateBill;
@@ -20,8 +24,10 @@ class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
     required this.onCreateNewBill,
+    required this.onOpenProducts,
     required this.onOpenSavedBills,
     required this.onOpenSettings,
+    required this.onOpenAccount,
     required this.onPreviewBill,
     required this.onEditBill,
     required this.onDuplicateBill,
@@ -29,14 +35,51 @@ class DashboardScreen extends StatelessWidget {
   });
 
   @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  DateTime _selectedDay = DateTime.now();
+  DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
+  bool _showMonthlyList = false;
+
+  Future<void> _pickReportDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDay,
+      firstDate: DateTime(2015),
+      lastDate: DateTime(2040),
+    );
+    if (picked != null) {
+      setState(() => _selectedDay = picked);
+    }
+  }
+
+  void _shiftMonth(int delta) {
+    setState(() {
+      _selectedMonth = DateTime(
+        _selectedMonth.year,
+        _selectedMonth.month + delta,
+      );
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final appState = context.watch<AppState>();
     final settings = appState.settings;
+    final dayBills = appState.billsForDate(_selectedDay);
+    final dayTotal = appState.totalForDate(_selectedDay);
+    final monthBills = appState.billsForMonth(_selectedMonth);
+    final monthTotal = appState.totalForMonth(_selectedMonth);
     final recentBills = appState.bills.take(5).toList();
+    final isToday = _selectedDay.year == DateTime.now().year &&
+        _selectedDay.month == DateTime.now().month &&
+        _selectedDay.day == DateTime.now().day;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('DSK Agency Cash Bill'),
+        title: const Text('DSK Agency Billing'),
         actions: [
           if (appState.isSignedIn)
             IconButton(
@@ -51,9 +94,9 @@ class DashboardScreen extends StatelessWidget {
                   : const Icon(Icons.sync_rounded),
             ),
           IconButton(
-            tooltip: 'Business Settings',
-            onPressed: onOpenSettings,
-            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Account & Cloud Sync',
+            onPressed: widget.onOpenAccount,
+            icon: const Icon(Icons.account_circle_outlined),
           ),
         ],
       ),
@@ -66,7 +109,7 @@ class DashboardScreen extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // Branded Business Header Banner
+            // Branded Business Header Banner (Original DSK logo & exact details)
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
@@ -87,7 +130,10 @@ class DashboardScreen extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  const DskLogoWidget(size: 72),
+                  DskLogoWidget(
+                    size: 72,
+                    overrideBytes: settings.customLogoBytes,
+                  ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -97,17 +143,17 @@ class DashboardScreen extends StatelessWidget {
                           settings.companyName,
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 18,
+                            fontSize: 17.5,
                             fontWeight: FontWeight.w900,
-                            letterSpacing: 0.4,
+                            letterSpacing: 0.3,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 3),
                         Text(
                           settings.ownerName,
                           style: const TextStyle(
                             color: AppTheme.brandGoldLight,
-                            fontSize: 15,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -127,74 +173,313 @@ class DashboardScreen extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 16),
 
-            // Primary Senior-Friendly CTA
+            // Primary Action Buttons
             ElevatedButton.icon(
-              onPressed: onCreateNewBill,
+              onPressed: widget.onCreateNewBill,
               icon: const Icon(Icons.add_circle_rounded, size: 28),
               label: const Text('CREATE NEW CASH BILL'),
               style: ElevatedButton.styleFrom(
-                minimumSize: const Size.fromHeight(64),
+                minimumSize: const Size.fromHeight(62),
                 backgroundColor: AppTheme.brandBlack,
                 foregroundColor: AppTheme.brandGoldLight,
                 side: const BorderSide(color: AppTheme.brandGold, width: 1.8),
                 textStyle: const TextStyle(
-                  fontSize: 19,
+                  fontSize: 18.5,
                   fontWeight: FontWeight.w900,
-                  letterSpacing: 0.6,
+                  letterSpacing: 0.5,
                 ),
               ),
             ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: widget.onOpenProducts,
+                    icon: const Icon(Icons.qr_code_scanner_rounded),
+                    label: Text('Products (${appState.products.length})'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: widget.onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined),
+                    label: const Text('Owner Settings'),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 18),
 
-            // Summary Metrics Grid
+            // Overview Stats Grid
             LayoutBuilder(
               builder: (context, constraints) {
                 final columns = constraints.maxWidth >= 700 ? 4 : 2;
-                final spacing = 12.0;
+                const spacing = 12.0;
                 final tileWidth =
                     (constraints.maxWidth - (spacing * (columns - 1))) /
                         columns;
 
-                final stats = [
-                  _StatCard(
-                    width: tileWidth,
-                    label: "Today's Total",
-                    value: CurrencyFormatter.formatUi(appState.todayBilledAmount),
-                    icon: Icons.today_rounded,
-                    color: AppTheme.primaryPink,
-                  ),
-                  _StatCard(
-                    width: tileWidth,
-                    label: 'Total Bills',
-                    value: '${appState.totalBillsCount}',
-                    icon: Icons.receipt_long_rounded,
-                    color: AppTheme.deepPink,
-                  ),
-                  _StatCard(
-                    width: tileWidth,
-                    label: 'Overall Billed',
-                    value: CurrencyFormatter.formatUi(appState.totalBilledAmount),
-                    icon: Icons.account_balance_wallet_rounded,
-                    color: AppTheme.successGreen,
-                  ),
-                  _StatCard(
-                    width: tileWidth,
-                    label: 'Next Bill No.',
-                    value: appState.suggestNextBillNumber(),
-                    icon: Icons.tag_rounded,
-                    color: AppTheme.brandBlack,
-                  ),
-                ];
-
                 return Wrap(
                   spacing: spacing,
                   runSpacing: spacing,
-                  children: stats,
+                  children: [
+                    _StatCard(
+                      width: tileWidth,
+                      label: "Today's Sales",
+                      value:
+                          CurrencyFormatter.formatUi(appState.todayBilledAmount),
+                      icon: Icons.today_rounded,
+                      color: AppTheme.primaryPink,
+                    ),
+                    _StatCard(
+                      width: tileWidth,
+                      label: 'Final Bills',
+                      value: '${appState.totalBillsCount}',
+                      icon: Icons.receipt_long_rounded,
+                      color: AppTheme.deepPink,
+                    ),
+                    _StatCard(
+                      width: tileWidth,
+                      label: 'Overall Sales',
+                      value:
+                          CurrencyFormatter.formatUi(appState.totalBilledAmount),
+                      icon: Icons.account_balance_wallet_rounded,
+                      color: AppTheme.successGreen,
+                    ),
+                    _StatCard(
+                      width: tileWidth,
+                      label: 'Next Bill No.',
+                      value: appState.suggestNextBillNumber(),
+                      icon: Icons.tag_rounded,
+                      color: AppTheme.brandBlack,
+                    ),
+                  ],
                 );
               },
             ),
+            const SizedBox(height: 20),
+
+            // ==================== DAILY REPORT ====================
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.calendar_today_rounded,
+                          color: AppTheme.primaryPink,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            isToday
+                                ? 'Daily Report (Today)'
+                                : 'Daily Report',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.deepPink,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _pickReportDate,
+                          icon: const Icon(Icons.edit_calendar_rounded, size: 18),
+                          label: Text(
+                            DateFormatter.formatBillDate(_selectedDay),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      DateFormatter.formatDayName(_selectedDay),
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: AppTheme.textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'Bills Count',
+                            value: '${dayBills.length}',
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'Total Sales',
+                            value: CurrencyFormatter.formatUi(dayTotal),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (dayBills.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: dayBills
+                            .map(
+                              (b) => ActionChip(
+                                label: Text(
+                                  b.billNumber,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.deepPink,
+                                  ),
+                                ),
+                                backgroundColor: AppTheme.softPink,
+                                side: const BorderSide(
+                                  color: AppTheme.borderPink,
+                                ),
+                                onPressed: () => widget.onPreviewBill(b),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.only(top: 10),
+                        child: Text(
+                          'No finalized bills for this date.',
+                          style: TextStyle(color: AppTheme.textMuted),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // ==================== MONTHLY REPORT ====================
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.bar_chart_rounded,
+                          color: AppTheme.primaryPink,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Monthly Report',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.deepPink,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Previous month',
+                          onPressed: () => _shiftMonth(-1),
+                          icon: const Icon(Icons.chevron_left_rounded),
+                        ),
+                        Text(
+                          DateFormatter.formatMonthYear(_selectedMonth),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: AppTheme.textDark,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Next month',
+                          onPressed: () => _shiftMonth(1),
+                          icon: const Icon(Icons.chevron_right_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'Monthly Bills',
+                            value: '${monthBills.length}',
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _MiniReportBox(
+                            label: 'Monthly Sales',
+                            value: CurrencyFormatter.formatUi(monthTotal),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (monthBills.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () => setState(
+                            () => _showMonthlyList = !_showMonthlyList,
+                          ),
+                          icon: Icon(
+                            _showMonthlyList
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                          ),
+                          label: Text(
+                            _showMonthlyList
+                                ? 'Hide Monthly Bills'
+                                : 'Show Monthly Bills (${monthBills.length})',
+                          ),
+                        ),
+                      ),
+                      if (_showMonthlyList)
+                        ...monthBills.map(
+                          (b) => ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${b.billNumber} • ${b.customerName.isEmpty ? "Unnamed" : b.customerName}',
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            subtitle: Text(
+                              '${DateFormatter.formatBillDate(b.billDate)} (${DateFormatter.formatDayName(b.billDate)})',
+                            ),
+                            trailing: Text(
+                              CurrencyFormatter.formatUi(b.grandTotal),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.deepPink,
+                              ),
+                            ),
+                            onTap: () => widget.onPreviewBill(b),
+                          ),
+                        ),
+                    ] else
+                      const Padding(
+                        padding: EdgeInsets.only(top: 10),
+                        child: Text(
+                          'No finalized bills for this month.',
+                          style: TextStyle(color: AppTheme.textMuted),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+
             if (appState.pendingSyncCount > 0 || appState.draftsCount > 0) ...[
               const SizedBox(height: 14),
               Container(
@@ -215,9 +500,9 @@ class DashboardScreen extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        '${appState.draftsCount} draft(s) • ${appState.pendingSyncCount} bill(s) waiting to sync when online.',
+                        '${appState.draftsCount} draft(s) excluded from reports • ${appState.pendingSyncCount} waiting to sync.',
                         style: const TextStyle(
-                          fontSize: 14,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: AppTheme.textDark,
                         ),
@@ -242,7 +527,7 @@ class DashboardScreen extends StatelessWidget {
                 ),
                 const Spacer(),
                 TextButton.icon(
-                  onPressed: onOpenSavedBills,
+                  onPressed: widget.onOpenSavedBills,
                   icon: const Icon(Icons.arrow_forward_rounded, size: 18),
                   label: const Text('View All'),
                 ),
@@ -255,7 +540,7 @@ class DashboardScreen extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: 20,
-                    vertical: 34,
+                    vertical: 32,
                   ),
                   child: Column(
                     children: [
@@ -275,7 +560,7 @@ class DashboardScreen extends StatelessWidget {
                       ),
                       SizedBox(height: 6),
                       Text(
-                        'Tap "CREATE NEW CASH BILL" above to generate your first pink A4 cash bill.',
+                        'Tap "CREATE NEW CASH BILL" above to scan or enter products and print your pink A4 cash bill.',
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 15, color: AppTheme.textMuted),
                       ),
@@ -287,15 +572,60 @@ class DashboardScreen extends StatelessWidget {
               ...recentBills.map(
                 (bill) => BillCard(
                   bill: bill,
-                  onPreviewPdf: () => onPreviewBill(bill),
-                  onEdit: () => onEditBill(bill),
-                  onDuplicate: () => onDuplicateBill(bill),
-                  onDelete: () => onDeleteBill(bill),
+                  onPreviewPdf: () => widget.onPreviewBill(bill),
+                  onEdit: () => widget.onEditBill(bill),
+                  onDuplicate: () => widget.onDuplicateBill(bill),
+                  onDelete: () => widget.onDeleteBill(bill),
                 ),
               ),
             const SizedBox(height: 20),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _MiniReportBox extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _MiniReportBox({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.blushBackground,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.borderPink),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.textMuted,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.w900,
+                color: AppTheme.deepPink,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -311,10 +641,10 @@ class _CloudStatusChip extends StatelessWidget {
     final String label;
     final IconData icon;
     if (!appState.isCloudConfigured) {
-      label = 'Local Offline Mode';
+      label = 'Offline Shop Mode';
       icon = Icons.phone_android_rounded;
     } else if (!appState.isSignedIn) {
-      label = 'Sign in for 2-Phone Sync';
+      label = 'Tap Account for Cloud Sync';
       icon = Icons.cloud_off_rounded;
     } else if (!appState.isOnline) {
       label = 'Offline (Auto-Sync Ready)';

@@ -13,11 +13,13 @@ import 'package:dsk_bill_app/services/logo_loader.dart';
 class DskLogoWidget extends StatefulWidget {
   final double size;
   final bool showBorder;
+  final Uint8List? overrideBytes;
 
   const DskLogoWidget({
     super.key,
     this.size = 64,
     this.showBorder = true,
+    this.overrideBytes,
   });
 
   @override
@@ -53,7 +55,8 @@ class _DskLogoWidgetState extends State<DskLogoWidget> {
           )
         : null;
 
-    if (!_loaded) {
+    final effectiveBytes = widget.overrideBytes ?? _bytes;
+    if (!_loaded && widget.overrideBytes == null) {
       return Container(
         width: widget.size,
         height: widget.size,
@@ -61,7 +64,7 @@ class _DskLogoWidgetState extends State<DskLogoWidget> {
       );
     }
 
-    if (_bytes != null && _bytes!.isNotEmpty) {
+    if (effectiveBytes != null && effectiveBytes.isNotEmpty) {
       return Container(
         width: widget.size,
         height: widget.size,
@@ -77,7 +80,7 @@ class _DskLogoWidgetState extends State<DskLogoWidget> {
                 shape: BoxShape.circle,
               ),
         child: Image.memory(
-          _bytes!,
+          effectiveBytes,
           fit: BoxFit.contain,
           filterQuality: FilterQuality.high,
         ),

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
 import 'package:dsk_bill_app/core/constants/app_defaults.dart';
@@ -11,8 +12,15 @@ import 'package:dsk_bill_app/presentation/widgets/dsk_logo_widget.dart';
 import 'package:dsk_bill_app/presentation/widgets/signature_pad_dialog.dart';
 import 'package:dsk_bill_app/services/logo_loader.dart';
 
+/// Owner Details & Business Settings screen.
+///
+/// Protects existing live shop details by keeping fields read-only until the
+/// owner taps **EDIT**, and asks for confirmation before saving. Changes apply
+/// only to future bills — historical bills retain their original snapshots.
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final VoidCallback? onOpenAccount;
+
+  const SettingsScreen({super.key, this.onOpenAccount});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -20,6 +28,8 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _formKey = GlobalKey<FormState>();
+  final _imagePicker = ImagePicker();
+
   late final TextEditingController _companyCtrl;
   late final TextEditingController _ownerCtrl;
   late final TextEditingController _designationCtrl;
@@ -31,6 +41,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _paddingCtrl;
 
   String? _defaultSigBase64;
+  String? _customLogoBase64;
+  bool _isEditingOwner = false;
   bool _saving = false;
   bool _hasLogoAsset = false;
 
@@ -48,6 +60,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _nextNoCtrl = TextEditingController(text: '${s.nextBillNumber}');
     _paddingCtrl = TextEditingController(text: '${s.billNumberPadding}');
     _defaultSigBase64 = s.defaultSignatureBase64;
+    _customLogoBase64 = s.customLogoBase64;
     _checkLogo();
   }
 
@@ -71,8 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
-  Uint8List? get _sigBytes {
-    final encoded = _defaultSigBase64;
+  Uint8List? _decode(String? encoded) {
     if (encoded == null || encoded.isEmpty) return null;
     try {
       return base64Decode(encoded);
@@ -87,6 +99,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final pad = (int.tryParse(_paddingCtrl.text.trim()) ?? 3).clamp(1, 8);
     final padded = (next < 1 ? 1 : next).toString().padLeft(pad, '0');
     return prefix.isEmpty ? padded : '$prefix-$padded';
+  }
+
+  Future<void> _pickLogo() async {
+    final picked = await _imagePicker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 92,
+    );
+    if (picked == null) return;
+    final bytes = await picked.readAsBytes();
+    if (!mounted) return;
+    setState(() => _customLogoBase64 = base64Encode(bytes));
   }
 
   Future<void> _captureDefaultSignature() async {
@@ -108,8 +131,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _saveSettings() async {
+  Future<void> _confirmAndSave() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save Owner Details?'),
+        content: const Text(
+          'Your updated business details will apply to FUTURE bills only.\n\n'
+          'Existing historical saved bills will keep their original shop details.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(minimumSize: const Size(120, 44)),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
 
     setState(() => _saving = true);
     try {
@@ -129,14 +175,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         billNumberPadding: pad,
         defaultSignatureBase64: _defaultSigBase64,
         clearDefaultSignature: _defaultSigBase64 == null,
+        customLogoBase64: _customLogoBase64,
+        clearCustomLogo: _customLogoBase64 == null,
       );
 
       await appState.saveSettings(updated);
       if (!mounted) return;
+      setState(() => _isEditingOwner = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Business settings saved! New bills will use these updated details.',
+            'Saved! New bills will use these updated details. Old bills are unchanged.',
           ),
         ),
       );
@@ -145,61 +194,137 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  void _cancelOwnerEdit() {
+    final s = context.read<AppState>().settings;
+    setState(() {
+      _companyCtrl.text = s.companyName;
+      _ownerCtrl.text = s.ownerName;
+      _designationCtrl.text = s.designation;
+      _addressCtrl.text = s.businessAddress;
+      _phoneCtrl.text = s.phone;
+      _websiteCtrl.text = s.website;
+      _customLogoBase64 = s.customLogoBase64;
+      _isEditingOwner = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final sig = _sigBytes;
+    final sig = _decode(_defaultSigBase64);
+    final customLogoBytes = _decode(_customLogoBase64);
+    final ownerText = _ownerCtrl.text.trim().isEmpty
+        ? AppDefaults.ownerName
+        : _ownerCtrl.text.trim();
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Business Settings')),
+      appBar: AppBar(
+        title: const Text('Owner & Bill Settings'),
+        actions: [
+          if (!_isEditingOwner)
+            TextButton.icon(
+              onPressed: () => setState(() => _isEditingOwner = true),
+              icon: const Icon(Icons.edit_rounded),
+              label: const Text('EDIT'),
+            )
+          else
+            TextButton(
+              onPressed: _cancelOwnerEdit,
+              child: const Text('Cancel'),
+            ),
+        ],
+      ),
       body: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // Logo status card
+            // Logo card
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: Row(
+                child: Column(
                   children: [
-                    const DskLogoWidget(size: 68),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    Row(
+                      children: [
+                        DskLogoWidget(
+                          size: 70,
+                          overrideBytes: customLogoBytes,
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                customLogoBytes != null
+                                    ? 'Custom Shop Logo Active'
+                                    : (_hasLogoAsset
+                                        ? 'Original DSK Logo Protected'
+                                        : 'Original Logo Slot'),
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: (_hasLogoAsset ||
+                                          customLogoBytes != null)
+                                      ? AppTheme.successGreen
+                                      : AppTheme.warningAmber,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _isEditingOwner
+                                    ? 'Change logo only if required, or keep the original circular DSK logo.'
+                                    : 'Tap EDIT above to manually update owner details or shop logo.',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  color: AppTheme.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_isEditingOwner) ...[
+                      const SizedBox(height: 12),
+                      Row(
                         children: [
-                          Text(
-                            _hasLogoAsset
-                                ? 'Official Logo Loaded'
-                                : 'Place Original Logo File',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: _hasLogoAsset
-                                  ? AppTheme.successGreen
-                                  : AppTheme.warningAmber,
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _pickLogo,
+                              icon: const Icon(Icons.image_outlined),
+                              label: const Text('Change Logo'),
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _hasLogoAsset
-                                ? 'Loaded unmodified from ${LogoLoader.resolvedAssetPath ?? "assets/images/dsk_logo.png"}'
-                                : 'Copy your exact unmodified logo to assets/images/dsk_logo.png so it appears in the app and PDF bills.',
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              color: AppTheme.textMuted,
+                          if (customLogoBytes != null) ...[
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: () =>
+                                  setState(() => _customLogoBase64 = null),
+                              child: const Text('Use Original'),
                             ),
-                          ),
+                          ],
                         ],
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 18),
 
-            // Company & Owner Info
-            const _Title('Business Information'),
+            // Owner & Business Details (Locked unless EDIT is tapped)
+            Row(
+              children: [
+                const Expanded(child: _Title('Owner & Shop Details')),
+                if (!_isEditingOwner)
+                  const Icon(
+                    Icons.lock_outline_rounded,
+                    size: 18,
+                    color: AppTheme.textMuted,
+                  ),
+              ],
+            ),
             const SizedBox(height: 8),
             Card(
               child: Padding(
@@ -208,8 +333,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     TextFormField(
                       controller: _companyCtrl,
+                      readOnly: !_isEditingOwner,
                       decoration: const InputDecoration(
-                        labelText: 'Company Name *',
+                        labelText: 'Shop / Company Name *',
                       ),
                       validator: (v) =>
                           v == null || v.trim().isEmpty ? 'Required' : null,
@@ -217,6 +343,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _ownerCtrl,
+                      readOnly: !_isEditingOwner,
                       decoration: const InputDecoration(
                         labelText: 'Owner Name *',
                       ),
@@ -226,6 +353,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _designationCtrl,
+                      readOnly: !_isEditingOwner,
                       decoration: const InputDecoration(
                         labelText: 'Designation *',
                       ),
@@ -235,10 +363,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _addressCtrl,
+                      readOnly: !_isEditingOwner,
                       maxLines: 3,
                       minLines: 2,
                       decoration: const InputDecoration(
-                        labelText: 'Business Address *',
+                        labelText: 'Shop Address *',
                       ),
                       validator: (v) =>
                           v == null || v.trim().isEmpty ? 'Required' : null,
@@ -246,16 +375,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _phoneCtrl,
+                      readOnly: !_isEditingOwner,
                       keyboardType: TextInputType.phone,
                       decoration: const InputDecoration(
-                        labelText: 'Phone Number (Optional)',
-                        hintText: 'Leave blank to hide on bill',
+                        labelText: 'Phone Number(s)',
                         prefixIcon: Icon(Icons.phone_outlined),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _websiteCtrl,
+                      readOnly: !_isEditingOwner,
                       keyboardType: TextInputType.url,
                       decoration: const InputDecoration(
                         labelText: 'Website URL *',
@@ -348,7 +478,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             const SizedBox(height: 18),
 
-            // Default Signature
+            // Default Signature (Defaults visually to Suresh Kumar.D)
             const _Title('Default Owner Signature'),
             const SizedBox(height: 8),
             Card(
@@ -357,7 +487,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   children: [
                     Container(
-                      height: 110,
+                      height: 108,
                       width: double.infinity,
                       decoration: BoxDecoration(
                         color: Colors.white,
@@ -369,12 +499,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               padding: const EdgeInsets.all(8),
                               child: Image.memory(sig, fit: BoxFit.contain),
                             )
-                          : const Center(
+                          : Center(
                               child: Text(
-                                'No default signature saved yet',
-                                style: TextStyle(color: AppTheme.textMuted),
+                                ownerText.split(' ').take(2).join(' '),
+                                style: const TextStyle(
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w700,
+                                  fontStyle: FontStyle.italic,
+                                  color: Color(0xFF1A237E),
+                                ),
                               ),
                             ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      ownerText,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                    Text(
+                      _designationCtrl.text.trim(),
+                      style: const TextStyle(
+                        color: AppTheme.primaryPink,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -384,7 +534,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             onPressed: _captureDefaultSignature,
                             icon: const Icon(Icons.draw_rounded),
                             label: Text(
-                              sig == null ? 'Create Signature' : 'Sign Again',
+                              sig == null ? 'Add Signature' : 'Edit Signature',
                             ),
                           ),
                         ),
@@ -398,7 +548,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               color: AppTheme.dangerRed,
                             ),
                             label: const Text(
-                              'Remove',
+                              'Clear',
                               style: TextStyle(color: AppTheme.dangerRed),
                             ),
                             style: OutlinedButton.styleFrom(
@@ -412,10 +562,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 18),
+
+            if (widget.onOpenAccount != null) ...[
+              Card(
+                child: ListTile(
+                  leading: const CircleAvatar(
+                    backgroundColor: AppTheme.softPink,
+                    child: Icon(
+                      Icons.cloud_sync_rounded,
+                      color: AppTheme.deepPink,
+                    ),
+                  ),
+                  title: const Text(
+                    'Cloud Sync & Shop Account',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: const Text(
+                    'Sync bills between your Android phone and iPhone',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: widget.onOpenAccount,
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
 
             ElevatedButton.icon(
-              onPressed: _saving ? null : _saveSettings,
+              onPressed: _saving ? null : _confirmAndSave,
               icon: _saving
                   ? const SizedBox(
                       width: 22,
@@ -426,7 +600,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     )
                   : const Icon(Icons.save_rounded),
-              label: const Text('SAVE BUSINESS SETTINGS'),
+              label: const Text('SAVE SETTINGS'),
             ),
             const SizedBox(height: 24),
           ],

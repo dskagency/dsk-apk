@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import 'package:dsk_bill_app/domain/models/bill.dart';
 import 'package:dsk_bill_app/domain/models/bill_item.dart';
 import 'package:dsk_bill_app/domain/models/business_settings.dart';
+import 'package:dsk_bill_app/domain/models/product.dart';
 
 /// Holds live form state while creating, editing, or duplicating a cash bill.
 class BillEditorController extends ChangeNotifier {
@@ -18,6 +19,7 @@ class BillEditorController extends ChangeNotifier {
   String customerName = '';
   String customerAddress = '';
   String? signatureBase64;
+  String? customLogoBase64;
   List<BillItem> items = <BillItem>[];
 
   BillEditorController();
@@ -33,6 +35,7 @@ class BillEditorController extends ChangeNotifier {
     customerName = '';
     customerAddress = '';
     signatureBase64 = settings.defaultSignatureBase64;
+    customLogoBase64 = settings.customLogoBase64;
     items = <BillItem>[_emptyItem()];
     notifyListeners();
   }
@@ -41,10 +44,12 @@ class BillEditorController extends ChangeNotifier {
     billId = asNew ? _uuid.v4() : bill.id;
     isNewBill = asNew;
     billNumber = bill.billNumber;
+    // Preserve original bill date & historical snapshot when editing old bills.
     billDate = bill.billDate;
     customerName = bill.customerName;
     customerAddress = bill.customerAddress;
     signatureBase64 = bill.signatureBase64;
+    customLogoBase64 = bill.customLogoBase64;
     items = bill.items.isEmpty
         ? <BillItem>[_emptyItem()]
         : bill.items
@@ -52,6 +57,8 @@ class BillEditorController extends ChangeNotifier {
               (e) => BillItem(
                 id: asNew ? _uuid.v4() : e.id,
                 description: e.description,
+                warranty: e.warranty,
+                barcode: e.barcode,
                 quantity: e.quantity,
                 rate: e.rate,
                 isManualAmount: e.isManualAmount,
@@ -65,6 +72,7 @@ class BillEditorController extends ChangeNotifier {
   BillItem _emptyItem() => BillItem(
         id: _uuid.v4(),
         description: '',
+        warranty: '',
         quantity: 1,
       );
 
@@ -109,6 +117,63 @@ class BillEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Checks whether a barcode is already present in the current bill.
+  BillItem? findItemByBarcode(String barcode) {
+    final norm = barcode.trim().toUpperCase();
+    if (norm.isEmpty) return null;
+    for (final item in items) {
+      if ((item.barcode ?? '').trim().toUpperCase() == norm) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  /// Adds a scanned/selected product to the bill, or increments its quantity
+  /// when [incrementIfDuplicate] is true and the barcode is already in the bill.
+  ///
+  /// Returns `true` if an existing row's quantity was incremented.
+  bool addProduct(
+    Product product, {
+    bool incrementIfDuplicate = true,
+  }) {
+    if (incrementIfDuplicate && product.normalizedBarcode.isNotEmpty) {
+      final existingIdx = items.indexWhere(
+        (e) =>
+            (e.barcode ?? '').trim().toUpperCase() == product.normalizedBarcode,
+      );
+      if (existingIdx >= 0) {
+        final existing = items[existingIdx];
+        final nextQty = (existing.quantity ?? 1) + 1;
+        items[existingIdx] = existing.copyWith(
+          isManualAmount: false,
+          quantity: nextQty,
+        );
+        notifyListeners();
+        return true;
+      }
+    }
+
+    final newItem = BillItem(
+      id: _uuid.v4(),
+      description: product.description,
+      warranty: product.warranty,
+      barcode: product.barcode.isEmpty ? null : product.barcode,
+      quantity: 1,
+      rate: product.rate,
+      isManualAmount: false,
+    );
+
+    // Replace the lone empty starter row cleanly instead of keeping a blank row.
+    if (items.length == 1 && !items.first.hasContent) {
+      items = <BillItem>[newItem];
+    } else {
+      items.add(newItem);
+    }
+    notifyListeners();
+    return false;
+  }
+
   void removeItemRow(String itemId) {
     if (items.length <= 1) {
       items = <BillItem>[_emptyItem()];
@@ -122,6 +187,13 @@ class BillEditorController extends ChangeNotifier {
     final idx = items.indexWhere((e) => e.id == itemId);
     if (idx < 0) return;
     items[idx] = items[idx].copyWith(description: description);
+    notifyListeners();
+  }
+
+  void updateItemWarranty(String itemId, String warranty) {
+    final idx = items.indexWhere((e) => e.id == itemId);
+    if (idx < 0) return;
+    items[idx] = items[idx].copyWith(warranty: warranty);
   }
 
   void updateItemQuantity(String itemId, String raw) {
@@ -170,7 +242,8 @@ class BillEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Builds a [Bill] object using the latest [settings] snapshot.
+  /// Builds a [Bill] object preserving historical snapshots when editing an
+  /// old bill, and using current [settings] for new bills.
   Bill buildBill({
     required BusinessSettings settings,
     required bool isDraft,
@@ -193,6 +266,7 @@ class BillEditorController extends ChangeNotifier {
       businessPhone: originalBill?.businessPhone ?? settings.phone,
       website: originalBill?.website ?? settings.website,
       signatureBase64: signatureBase64,
+      customLogoBase64: originalBill?.customLogoBase64 ?? customLogoBase64,
       isDraft: isDraft,
       syncStatus: isDraft ? SyncStatus.draftLocal : SyncStatus.pendingUpload,
       createdAt: originalBill?.createdAt ?? now,

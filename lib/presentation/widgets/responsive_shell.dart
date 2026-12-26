@@ -31,6 +31,11 @@ class ResponsiveShell extends StatelessWidget {
       selectedIcon: Icons.add_box_rounded,
     ),
     (
+      label: 'Products',
+      icon: Icons.qr_code_2_outlined,
+      selectedIcon: Icons.qr_code_2_rounded,
+    ),
+    (
       label: 'Bills',
       icon: Icons.receipt_long_outlined,
       selectedIcon: Icons.receipt_long_rounded,
@@ -39,11 +44,6 @@ class ResponsiveShell extends StatelessWidget {
       label: 'Settings',
       icon: Icons.settings_outlined,
       selectedIcon: Icons.settings_rounded,
-    ),
-    (
-      label: 'Account',
-      icon: Icons.person_outline_rounded,
-      selectedIcon: Icons.person_rounded,
     ),
   ];
 

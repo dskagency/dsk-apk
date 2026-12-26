@@ -5,14 +5,17 @@ import 'package:dsk_bill_app/core/theme/app_theme.dart';
 import 'package:dsk_bill_app/core/utils/currency_formatter.dart';
 import 'package:dsk_bill_app/domain/models/bill_item.dart';
 
-/// Editable work-description row supporting both:
-/// - Quantity × Rate auto-calculation
-/// - Direct manual amount entry (without requiring qty or rate)
+/// Editable product row supporting:
+/// - Barcode chip (when added via barcode scanner)
+/// - Product Description (multi-line wrapping)
+/// - Warranty (editable, e.g., `1 Year`, `30 Days`)
+/// - Quantity × Rate auto-calculation OR direct manual amount entry
 class BillItemRow extends StatefulWidget {
   final int index;
   final BillItem item;
   final bool canRemove;
   final ValueChanged<String> onDescriptionChanged;
+  final ValueChanged<String> onWarrantyChanged;
   final ValueChanged<String> onQuantityChanged;
   final ValueChanged<String> onRateChanged;
   final ValueChanged<bool> onManualToggle;
@@ -25,6 +28,7 @@ class BillItemRow extends StatefulWidget {
     required this.item,
     required this.canRemove,
     required this.onDescriptionChanged,
+    required this.onWarrantyChanged,
     required this.onQuantityChanged,
     required this.onRateChanged,
     required this.onManualToggle,
@@ -38,6 +42,7 @@ class BillItemRow extends StatefulWidget {
 
 class _BillItemRowState extends State<BillItemRow> {
   late final TextEditingController _descCtrl;
+  late final TextEditingController _warrantyCtrl;
   late final TextEditingController _qtyCtrl;
   late final TextEditingController _rateCtrl;
   late final TextEditingController _manualCtrl;
@@ -46,6 +51,7 @@ class _BillItemRowState extends State<BillItemRow> {
   void initState() {
     super.initState();
     _descCtrl = TextEditingController(text: widget.item.description);
+    _warrantyCtrl = TextEditingController(text: widget.item.warranty);
     _qtyCtrl = TextEditingController(
       text: widget.item.quantity == null
           ? ''
@@ -64,6 +70,16 @@ class _BillItemRowState extends State<BillItemRow> {
   @override
   void didUpdateWidget(covariant BillItemRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Sync quantity controller when incremented by duplicate barcode scan.
+    if (oldWidget.item.quantity != widget.item.quantity &&
+        widget.item.quantity != null) {
+      final formatted =
+          CurrencyFormatter.formatQuantity(widget.item.quantity!);
+      if (_qtyCtrl.text != formatted &&
+          double.tryParse(_qtyCtrl.text.trim()) != widget.item.quantity) {
+        _qtyCtrl.text = formatted;
+      }
+    }
     if (oldWidget.item.isManualAmount != widget.item.isManualAmount &&
         widget.item.isManualAmount &&
         _manualCtrl.text.isEmpty &&
@@ -75,6 +91,7 @@ class _BillItemRowState extends State<BillItemRow> {
   @override
   void dispose() {
     _descCtrl.dispose();
+    _warrantyCtrl.dispose();
     _qtyCtrl.dispose();
     _rateCtrl.dispose();
     _manualCtrl.dispose();
@@ -90,7 +107,8 @@ class _BillItemRowState extends State<BillItemRow> {
 
   @override
   Widget build(BuildContext context) {
-    final decimalFilter = FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
+    final decimalFilter =
+        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'));
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -103,20 +121,46 @@ class _BillItemRowState extends State<BillItemRow> {
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
                     color: AppTheme.softPink,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    'Item #${widget.index + 1}',
+                    'Sl. No. ${widget.index + 1}',
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
-                      fontSize: 14,
+                      fontSize: 13.5,
                       color: AppTheme.deepPink,
                     ),
                   ),
                 ),
+                if (widget.item.barcode != null &&
+                    widget.item.barcode!.trim().isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.brandBlack,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        widget.item.barcode!,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppTheme.brandGoldLight,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 Text(
                   CurrencyFormatter.formatUi(widget.item.amount),
@@ -127,7 +171,7 @@ class _BillItemRowState extends State<BillItemRow> {
                   ),
                 ),
                 if (widget.canRemove) ...[
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Remove row',
                     onPressed: widget.onRemove,
@@ -140,26 +184,39 @@ class _BillItemRowState extends State<BillItemRow> {
               ],
             ),
             const SizedBox(height: 10),
-            // Description
+            // Product Description
             TextField(
               controller: _descCtrl,
-              maxLines: 2,
+              maxLines: 3,
               minLines: 1,
               textCapitalization: TextCapitalization.sentences,
               style: const TextStyle(fontSize: 16),
               decoration: const InputDecoration(
-                labelText: 'Particulars / Description of Work',
-                hintText: 'e.g., Dish TV Set Top Box Installation & Wiring',
+                labelText: 'Product Description *',
+                hintText: 'e.g., CCTV Camera / Dish TV Installation',
               ),
               onChanged: widget.onDescriptionChanged,
             ),
             const SizedBox(height: 10),
-            // Mode toggle
+            // Warranty
+            TextField(
+              controller: _warrantyCtrl,
+              textCapitalization: TextCapitalization.words,
+              style: const TextStyle(fontSize: 15.5),
+              decoration: const InputDecoration(
+                labelText: 'Warranty (Optional)',
+                hintText: 'e.g., 1 Year, 2 Years, 30 Days',
+                prefixIcon: Icon(Icons.verified_user_outlined, size: 20),
+              ),
+              onChanged: widget.onWarrantyChanged,
+            ),
+            const SizedBox(height: 8),
+            // Direct Amount Mode toggle
             InkWell(
               borderRadius: BorderRadius.circular(10),
               onTap: () => widget.onManualToggle(!widget.item.isManualAmount),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Row(
                   children: [
                     Switch.adaptive(
@@ -183,15 +240,16 @@ class _BillItemRowState extends State<BillItemRow> {
               ),
             ),
             const SizedBox(height: 8),
-            // Numeric fields
             if (widget.item.isManualAmount)
               TextField(
                 controller: _manualCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [decimalFilter],
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
                 decoration: const InputDecoration(
-                  labelText: 'Direct Amount (Rs.)',
+                  labelText: 'Amount (Rs.)',
                   prefixText: 'Rs. ',
                   hintText: '0.00',
                 ),
@@ -209,7 +267,7 @@ class _BillItemRowState extends State<BillItemRow> {
                       inputFormatters: [decimalFilter],
                       style: const TextStyle(fontSize: 16),
                       decoration: const InputDecoration(
-                        labelText: 'Qty',
+                        labelText: 'QTY',
                         hintText: '1',
                       ),
                       onChanged: widget.onQuantityChanged,

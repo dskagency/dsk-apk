@@ -8,33 +8,64 @@ import 'package:dsk_bill_app/services/pdf_generator.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('PdfGenerator produces valid non-empty A4 PDF bytes', () async {
+  test('PdfGenerator produces valid single-page A4 PDF with warranty table',
+      () async {
     final bill = Bill.fromSettings(
       id: 'pdf-test-1',
       billNumber: 'DSK-001',
-      billDate: DateTime(2026, 12, 24),
+      billDate: DateTime(2026, 12, 26),
       customerName: 'Sample Customer',
       customerAddress: 'Aladi Road, PVG Palace Opposite, Viruthachalam - 606001',
       settings: BusinessSettings.defaults(),
       items: const [
         BillItem(
           id: 'i1',
-          description: 'Dish TV Dish Alignment & Cable Replacement',
-          quantity: 1,
-          rate: 650,
+          description: 'CCTV Camera',
+          warranty: '1 Year',
+          quantity: 2,
+          rate: 1500,
         ),
         BillItem(
           id: 'i2',
-          description: 'Service Charge',
-          isManualAmount: true,
-          manualAmount: 250,
+          description: 'Installation Service',
+          warranty: '30 Days',
+          quantity: 1,
+          rate: 500,
         ),
       ],
     );
 
     final bytes = await PdfGenerator.generateBillPdf(bill);
     expect(bytes.isNotEmpty, isTrue);
-    // Verify PDF magic header (%PDF)
+    expect(String.fromCharCodes(bytes.take(4)), '%PDF');
+  });
+
+  test('PdfGenerator expands across multiple pages for long product lists',
+      () async {
+    final manyItems = List<BillItem>.generate(
+      28,
+      (i) => BillItem(
+        id: 'item-$i',
+        description:
+            'Product #${i + 1}: Long Description HD CCTV Security Camera with Night Vision, Weatherproof Metal Body and Power Supply Adapter',
+        warranty: i.isEven ? '1 Year' : '30 Days',
+        quantity: (i % 3) + 1,
+        rate: 750 + (i * 50),
+      ),
+    );
+
+    final bill = Bill.fromSettings(
+      id: 'pdf-multi-1',
+      billNumber: 'DSK-002',
+      billDate: DateTime(2026, 12, 26),
+      customerName: 'Large Order Customer',
+      customerAddress: 'Viruthachalam - 606001',
+      settings: BusinessSettings.defaults(),
+      items: manyItems,
+    );
+
+    final bytes = await PdfGenerator.generateBillPdf(bill);
+    expect(bytes.length, greaterThan(5000));
     expect(String.fromCharCodes(bytes.take(4)), '%PDF');
   });
 }

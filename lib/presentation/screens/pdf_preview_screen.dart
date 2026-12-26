@@ -3,14 +3,16 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
+import 'package:provider/provider.dart';
 
 import 'package:dsk_bill_app/core/theme/app_theme.dart';
 import 'package:dsk_bill_app/domain/models/bill.dart';
+import 'package:dsk_bill_app/presentation/state/app_state.dart';
 import 'package:dsk_bill_app/services/pdf_actions_service.dart';
 import 'package:dsk_bill_app/services/pdf_generator.dart';
 
-/// Displays the generated A4 portrait pink-and-white cash bill PDF with
-/// senior-friendly buttons to Print, Save/Download, and Share (WhatsApp / apps).
+/// Full A4 PDF Preview screen implementing the check-before-printing workflow:
+/// Verify complete bill -> Edit Bill -> Save Final Bill -> Print / Download / Share.
 class PdfPreviewScreen extends StatefulWidget {
   final Bill bill;
   final VoidCallback? onEditBill;
@@ -26,6 +28,7 @@ class PdfPreviewScreen extends StatefulWidget {
 }
 
 class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
+  late Bill _currentBill;
   Uint8List? _pdfBytes;
   bool _busy = false;
   String? _error;
@@ -33,12 +36,13 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
   @override
   void initState() {
     super.initState();
+    _currentBill = widget.bill;
     _buildPdf();
   }
 
   Future<void> _buildPdf() async {
     try {
-      final bytes = await PdfGenerator.generateBillPdf(widget.bill);
+      final bytes = await PdfGenerator.generateBillPdf(_currentBill);
       if (!mounted) return;
       setState(() {
         _pdfBytes = bytes;
@@ -51,15 +55,56 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
   }
 
   Future<void> _runAction(Future<void> Function(Uint8List bytes) action) async {
-    final bytes = _pdfBytes ?? await PdfGenerator.generateBillPdf(widget.bill);
+    final messenger = ScaffoldMessenger.of(context);
+    final bytes =
+        _pdfBytes ?? await PdfGenerator.generateBillPdf(_currentBill);
     _pdfBytes = bytes;
     setState(() => _busy = true);
     try {
       await action(bytes);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text('Action failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveFinalBill() async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (_currentBill.customerName.trim().isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Tap Edit Bill to enter the Customer Name before finalizing.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      final finalized = _currentBill.copyWith(
+        isDraft: false,
+        syncStatus: SyncStatus.pendingUpload,
+        updatedAt: DateTime.now(),
+      );
+      final saved = await context.read<AppState>().saveBill(
+            finalized,
+            isNewBill: false,
+          );
+      if (!mounted) return;
+      setState(() => _currentBill = saved);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Final cash bill ${saved.billNumber} saved!'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not finalize bill: $e')),
       );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -70,18 +115,37 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Cash Bill ${widget.bill.billNumber}'),
+        title: Text(
+          _currentBill.isDraft
+              ? 'Preview Draft ${_currentBill.billNumber}'
+              : 'Cash Bill ${_currentBill.billNumber}',
+        ),
         actions: [
           if (widget.onEditBill != null)
-            IconButton(
-              tooltip: 'Edit bill',
+            TextButton.icon(
               onPressed: widget.onEditBill,
               icon: const Icon(Icons.edit_rounded),
+              label: const Text('Edit'),
             ),
         ],
       ),
       body: Column(
         children: [
+          if (_currentBill.isDraft)
+            Container(
+              width: double.infinity,
+              color: AppTheme.warningAmber.withValues(alpha: 0.14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: const Text(
+                'DRAFT PREVIEW — Check all products, totals & date, then tap "Save Final Bill" or "Edit".',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.warningAmber,
+                ),
+              ),
+            ),
           Expanded(
             child: _error != null
                 ? Center(
@@ -119,12 +183,13 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
                         canChangeOrientation: false,
                         canDebug: false,
                         useActions: false,
-                        pdfFileName: PdfActionsService.buildFileName(widget.bill),
+                        pdfFileName:
+                            PdfActionsService.buildFileName(_currentBill),
                       ),
           ),
-          // Large action buttons bar
+          // Action Buttons Bar
           Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
             decoration: const BoxDecoration(
               color: AppTheme.surfaceWhite,
               border: Border(
@@ -133,77 +198,88 @@ class _PdfPreviewScreenState extends State<PdfPreviewScreen> {
             ),
             child: SafeArea(
               top: false,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide = constraints.maxWidth >= 560;
-                  final printBtn = OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _runAction(
-                              (b) => PdfActionsService.printPdf(b, widget.bill),
-                            ),
-                    icon: const Icon(Icons.print_rounded),
-                    label: const Text('Print'),
-                  );
-
-                  final saveBtn = OutlinedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _runAction((b) async {
-                              final saved =
-                                  await PdfActionsService.saveOrDownloadPdf(
-                                b,
-                                widget.bill,
-                              );
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('PDF saved: $saved')),
-                              );
-                            }),
-                    icon: const Icon(Icons.download_rounded),
-                    label: const Text('Save PDF'),
-                  );
-
-                  final shareBtn = ElevatedButton.icon(
-                    onPressed: _busy
-                        ? null
-                        : () => _runAction(
-                              (b) => PdfActionsService.sharePdf(b, widget.bill),
-                            ),
-                    icon: const Icon(Icons.share_rounded),
-                    label: const Text('Share / WhatsApp'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF1B873F),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_currentBill.isDraft) ...[
+                    ElevatedButton.icon(
+                      onPressed: _busy ? null : _saveFinalBill,
+                      icon: const Icon(Icons.check_circle_rounded),
+                      label: const Text('Save Final Bill'),
                     ),
-                  );
-
-                  if (wide) {
-                    return Row(
-                      children: [
-                        Expanded(child: printBtn),
-                        const SizedBox(width: 10),
-                        Expanded(child: saveBtn),
-                        const SizedBox(width: 10),
-                        Expanded(flex: 2, child: shareBtn),
-                      ],
-                    );
-                  }
-
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
+                    const SizedBox(height: 8),
+                  ],
+                  Row(
                     children: [
-                      shareBtn,
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(child: printBtn),
-                          const SizedBox(width: 10),
-                          Expanded(child: saveBtn),
-                        ],
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () => _runAction(
+                                    (b) => PdfActionsService.sharePdf(
+                                      b,
+                                      _currentBill,
+                                    ),
+                                  ),
+                          icon: const Icon(Icons.share_rounded),
+                          label: const Text('Share / WhatsApp'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF1B873F),
+                            minimumSize: const Size.fromHeight(48),
+                          ),
+                        ),
                       ),
                     ],
-                  );
-                },
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () => _runAction(
+                                    (b) => PdfActionsService.printPdf(
+                                      b,
+                                      _currentBill,
+                                    ),
+                                  ),
+                          icon: const Icon(Icons.print_rounded),
+                          label: const Text('Print Bill'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () {
+                                  final messenger =
+                                      ScaffoldMessenger.of(context);
+                                  _runAction((b) async {
+                                    final saved = await PdfActionsService
+                                        .saveOrDownloadPdf(b, _currentBill);
+                                    if (!mounted) return;
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        content: Text('PDF saved: $saved'),
+                                      ),
+                                    );
+                                  });
+                                },
+                          icon: const Icon(Icons.download_rounded),
+                          label: const Text('Download PDF'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),

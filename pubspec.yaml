@@ -1,7 +1,7 @@
 name: dsk_bill_app
 description: Digital Cash Bill Application for DSK AGENCY IT & SECURITY SOLUTION.
 publish_to: "none"
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ">=3.3.0 <4.0.0"
@@ -35,6 +35,10 @@ dependencies:
 
   # Digital finger/touch signature pad
   signature: ^5.5.0
+
+  # Barcode scanning (Android/iOS camera) & optional logo editing
+  mobile_scanner: ^6.0.2
+  image_picker: ^1.1.2
 
   # Utilities
   intl: ^0.19.0

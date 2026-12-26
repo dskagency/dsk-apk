@@ -33,6 +33,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Camera access is used to scan product barcodes during billing.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Used only if you save or share generated cash bill documents.</string>
 	<key>UILaunchStoryboardName</key>

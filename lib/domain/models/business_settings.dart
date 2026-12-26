@@ -15,6 +15,9 @@ class BusinessSettings {
   final int nextBillNumber;
   final int billNumberPadding;
   final String? defaultSignatureBase64;
+  /// Optional owner-uploaded logo override. When null, the original unmodified
+  /// `assets/images/dsk_logo.png` asset is always used.
+  final String? customLogoBase64;
   final DateTime updatedAt;
 
   const BusinessSettings({
@@ -28,6 +31,7 @@ class BusinessSettings {
     required this.nextBillNumber,
     required this.billNumberPadding,
     this.defaultSignatureBase64,
+    this.customLogoBase64,
     required this.updatedAt,
   });
 
@@ -42,6 +46,7 @@ class BusinessSettings {
         nextBillNumber: AppDefaults.defaultNextBillNumber,
         billNumberPadding: AppDefaults.defaultBillNumberPadding,
         defaultSignatureBase64: null,
+        customLogoBase64: null,
         updatedAt: DateTime.fromMillisecondsSinceEpoch(0),
       );
 
@@ -69,6 +74,16 @@ class BusinessSettings {
     }
   }
 
+  Uint8List? get customLogoBytes {
+    final encoded = customLogoBase64;
+    if (encoded == null || encoded.isEmpty) return null;
+    try {
+      return base64Decode(encoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
   BusinessSettings copyWith({
     String? companyName,
     String? ownerName,
@@ -81,6 +96,8 @@ class BusinessSettings {
     int? billNumberPadding,
     String? defaultSignatureBase64,
     bool clearDefaultSignature = false,
+    String? customLogoBase64,
+    bool clearCustomLogo = false,
     DateTime? updatedAt,
   }) {
     return BusinessSettings(
@@ -96,6 +113,9 @@ class BusinessSettings {
       defaultSignatureBase64: clearDefaultSignature
           ? null
           : (defaultSignatureBase64 ?? this.defaultSignatureBase64),
+      customLogoBase64: clearCustomLogo
+          ? null
+          : (customLogoBase64 ?? this.customLogoBase64),
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
@@ -111,6 +131,7 @@ class BusinessSettings {
         'nextBillNumber': nextBillNumber < 1 ? 1 : nextBillNumber,
         'billNumberPadding': billNumberPadding.clamp(1, 8),
         'defaultSignatureBase64': defaultSignatureBase64,
+        'customLogoBase64': customLogoBase64,
         'updatedAt': updatedAt.toUtc().toIso8601String(),
       };
 
@@ -160,6 +181,7 @@ class BusinessSettings {
       nextBillNumber: parsedNext < 1 ? 1 : parsedNext,
       billNumberPadding: parsedPad.clamp(1, 8),
       defaultSignatureBase64: map['defaultSignatureBase64'] as String?,
+      customLogoBase64: map['customLogoBase64'] as String?,
       updatedAt: parsedUpdated,
     );
   }
