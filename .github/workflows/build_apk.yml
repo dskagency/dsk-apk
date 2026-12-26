@@ -90,6 +90,15 @@ jobs:
           sed -i 's/minSdkVersion\s\+[0-9]\+/minSdkVersion 23/g' "$GRADLE_FILE"
           grep -nE "applicationId|namespace|minSdk" "$GRADLE_FILE"
 
+          # Bump Kotlin Gradle plugin to 2.1.0 (required by mobile_scanner 6.0.11+)
+          if [ -f "android/settings.gradle.kts" ]; then
+            sed -i 's/id("org\.jetbrains\.kotlin\.android") version "[^"]*"/id("org.jetbrains.kotlin.android") version "2.1.0"/g' android/settings.gradle.kts
+            grep -n "kotlin" android/settings.gradle.kts || true
+          elif [ -f "android/settings.gradle" ]; then
+            sed -i 's/id "org\.jetbrains\.kotlin\.android" version "[^"]*"/id "org.jetbrains.kotlin.android" version "2.1.0"/g' android/settings.gradle
+            grep -n "kotlin" android/settings.gradle || true
+          fi
+
       - name: Install Flutter dependencies
         run: flutter pub get
 
